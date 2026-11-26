@@ -21,8 +21,8 @@ $where  = [];
 $params = ['aid' => $affiliateId];
 
 $where[] = "LOWER(TRIM(o.status)) IN ('approved', 'active', 'live') AND LOWER(TRIM(o.status)) != 'archived'";
-// Private offers are only visible to affiliates who have been explicitly approved / assigned
-$where[] = "(LOWER(IFNULL(o.visibility, 'public')) = 'public' OR a.status = 'approved')";
+// Public and need_approval offers are visible in catalog; private offers are only visible if explicitly approved
+$where[] = "(LOWER(TRIM(IFNULL(NULLIF(o.visibility, ''), 'public'))) IN ('public', 'need_approval') OR a.status = 'approved')";
 // Offers where affiliate has been explicitly rejected or blocked are excluded
 $where[] = "(a.status IS NULL OR a.status NOT IN ('rejected', 'blocked', 'suspended'))";
 
@@ -111,7 +111,7 @@ $categoriesStmt = $pdo->prepare("
     WHERE LOWER(o.status) IN ('approved', 'active', 'live')
       AND o.category IS NOT NULL 
       AND o.category != ''
-      AND (LOWER(IFNULL(o.visibility, 'public')) = 'public' OR a.status = 'approved')
+      AND (LOWER(TRIM(IFNULL(NULLIF(o.visibility, ''), 'public'))) IN ('public', 'need_approval') OR a.status = 'approved')
     ORDER BY o.category ASC
 ");
 $categoriesStmt->execute([$affiliateId]);
@@ -328,6 +328,24 @@ $categories = $categoriesStmt->fetchAll(PDO::FETCH_COLUMN);
                     </div>
                 </div>
 
+                <!-- Request Feedback Alerts -->
+                <?php if (!empty($_GET['requested'])): ?>
+                <div class="alert alert-success alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-check-circle mr-2"></i><strong>Request Submitted!</strong> Your campaign access request has been sent to the Admin and your Account Manager for approval.
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php elseif (!empty($_GET['already_requested'])): ?>
+                <div class="alert alert-info alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-clock mr-2"></i><strong>Already Requested:</strong> Your access request for this campaign is currently pending review.
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php elseif (!empty($_GET['error'])): ?>
+                <div class="alert alert-danger alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-exclamation-triangle mr-2"></i><?php echo htmlspecialchars($_GET['error']); ?>
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php endif; ?>
+
                 <!-- Offers Catalog Card -->
                 <div class="card card-custom p-4">
                     <div class="d-flex justify-content-between align-items-center mb-3">
@@ -363,8 +381,11 @@ $categories = $categoriesStmt->fetchAll(PDO::FETCH_COLUMN);
                                     $clicks = (int)$of['total_clicks'];
                                     $convs = (int)$of['approved_conversions'];
                                     $earnings = (float)$of['total_earnings'];
-                                    $isApproved = ($of['approval_status'] === 'approved');
-                                    $isPending = ($of['approval_status'] === 'pending');
+                                    $vis = normalize_offer_visibility($of['visibility'] ?? 'public');
+                                    $appStatus = strtolower(trim((string)($of['approval_status'] ?? '')));
+                                    $isApproved = ($appStatus === 'approved');
+                                    $isPending = ($appStatus === 'pending');
+                                    $canStart = ($vis === 'public' || $isApproved);
                                 ?>
                                 <tr>
                                     <td>
@@ -375,18 +396,24 @@ $categories = $categoriesStmt->fetchAll(PDO::FETCH_COLUMN);
                                         <span class="badge badge-info p-2"><?php echo htmlspecialchars($of['category'] ?: 'General'); ?></span>
                                     </td>
                                     <td>
-                                        <strong class="text-success font-weight-bold" style="font-size: 16px;">$<?php echo number_format($of['payout'], 2); ?></strong>
+                                        <strong class="text-success font-weight-bold" style="font-size: 16px;"><?php echo format_currency($of['payout'], $of['currency'] ?? 'USD'); ?></strong>
                                         <small class="d-block text-muted"><?php echo $of['currency'] ?: 'USD'; ?></small>
                                     </td>
                                     <td>
-                                        <?php if (strtolower($of['visibility'] ?? 'public') === 'private'): ?>
+                                        <?php if ($vis === 'private'): ?>
                                             <span class="badge badge-success p-2" title="Assigned Private Campaign"><i class="fas fa-lock mr-1"></i> Private (Approved)</span>
+                                        <?php elseif ($vis === 'need_approval'): ?>
+                                            <?php if ($isApproved): ?>
+                                                <span class="badge badge-success p-2"><i class="fas fa-check-circle mr-1"></i> Approved</span>
+                                            <?php elseif ($isPending): ?>
+                                                <span class="badge badge-warning p-2"><i class="fas fa-clock mr-1"></i> Pending Approval</span>
+                                            <?php else: ?>
+                                                <span class="badge badge-info p-2"><i class="fas fa-user-check mr-1"></i> Need Approval</span>
+                                            <?php endif; ?>
                                         <?php elseif ($isApproved): ?>
                                             <span class="badge badge-success p-2"><i class="fas fa-check-circle mr-1"></i> Approved</span>
-                                        <?php elseif ($isPending): ?>
-                                            <span class="badge badge-warning p-2"><i class="fas fa-clock mr-1"></i> Pending</span>
                                         <?php else: ?>
-                                            <span class="badge badge-secondary p-2">Auto / Open</span>
+                                            <span class="badge badge-success p-2" style="background:#dcfce7; color:#15803d;"><i class="fas fa-globe mr-1"></i> Public (Open)</span>
                                         <?php endif; ?>
                                     </td>
                                     <td><strong><?php echo number_format($clicks); ?></strong></td>
@@ -394,9 +421,22 @@ $categories = $categoriesStmt->fetchAll(PDO::FETCH_COLUMN);
                                     <td><strong class="text-success font-weight-bold">$<?php echo number_format($earnings, 2); ?></strong></td>
                                     <td>
                                         <div class="btn-group">
-                                            <a href="offer_view.php?id=<?php echo $of['offer_id']; ?>" class="btn btn-sm btn-primary font-weight-bold" title="Get Tracking Link">
-                                                <i class="fas fa-link mr-1"></i> Get Link
-                                            </a>
+                                            <?php if ($canStart): ?>
+                                                <a href="offer_view.php?id=<?php echo $of['offer_id']; ?>" class="btn btn-sm btn-primary font-weight-bold" title="Get Tracking Link">
+                                                    <i class="fas fa-link mr-1"></i> Get Link
+                                                </a>
+                                            <?php elseif ($isPending): ?>
+                                                <a href="offer_view.php?id=<?php echo $of['offer_id']; ?>" class="btn btn-sm btn-outline-warning font-weight-bold" title="Awaiting Admin or Manager Approval">
+                                                    <i class="fas fa-clock mr-1"></i> Pending
+                                                </a>
+                                            <?php else: ?>
+                                                <a href="request_offer.php?id=<?php echo $of['offer_id']; ?>&redirect=offers" class="btn btn-sm btn-warning font-weight-bold" title="Request Campaign Access" onclick="return confirm('Send access request to Admin / Account Manager for this campaign?');">
+                                                    <i class="fas fa-paper-plane mr-1"></i> Request Access
+                                                </a>
+                                                <a href="offer_view.php?id=<?php echo $of['offer_id']; ?>" class="btn btn-sm btn-outline-primary" title="View Campaign Details">
+                                                    <i class="fas fa-eye"></i>
+                                                </a>
+                                            <?php endif; ?>
                                             <?php if ($of['preview_url']): ?>
                                             <a href="<?php echo htmlspecialchars($of['preview_url']); ?>" target="_blank" class="btn btn-sm btn-outline-secondary" title="Preview Landing Page">
                                                 <i class="fas fa-external-link-alt"></i>

@@ -106,7 +106,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $capType             = in_array($_POST['cap_type'] ?? '', ['conversions', 'clicks'], true) ? $_POST['cap_type'] : 'conversions';
     $startDate           = !empty($_POST['start_date']) ? $_POST['start_date'] : null;
     $endDate             = !empty($_POST['end_date']) ? $_POST['end_date'] : null;
-    $visibility          = $_POST['visibility'] ?? 'public';
+    $visibility          = normalize_offer_visibility($_POST['visibility'] ?? 'public');
     $allowedCountries    = trim($_POST['allowed_countries'] ?? 'ALL');
     $blockedCountries    = trim($_POST['blocked_countries'] ?? '');
     $regenerateToken     = isset($_POST['regenerate_token']) ? 1 : 0;
@@ -648,9 +648,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div class="col-md-6">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Visibility Access</label>
+                                    <?php $currentVis = normalize_offer_visibility($offer['visibility'] ?? 'public'); ?>
                                     <select name="visibility" class="form-control select2">
-                                        <option value="public" <?php echo ($offer['visibility'] == 'public') ? 'selected' : ''; ?>>Public (Visible to all network publishers)</option>
-                                        <option value="private" <?php echo ($offer['visibility'] == 'private') ? 'selected' : ''; ?>>Private (Requires approval rules)</option>
+                                        <option value="public" <?php echo ($currentVis === 'public') ? 'selected' : ''; ?>>Public (Visible & open to all network publishers)</option>
+                                        <option value="need_approval" <?php echo ($currentVis === 'need_approval') ? 'selected' : ''; ?>>Need for Approval (Visible; publishers must request & get approved)</option>
+                                        <option value="private" <?php echo ($currentVis === 'private') ? 'selected' : ''; ?>>Private (Hidden; only assigned/approved publishers)</option>
                                     </select>
                                 </div>
                             </div>

@@ -231,6 +231,13 @@ function auto_ensure_all_schema_tables($pdo)
         if (!in_array('cap_type', $offCols, true)) {
             try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `cap_type` VARCHAR(20) NOT NULL DEFAULT 'conversions' AFTER `daily_cap`"); } catch (Exception $e) {}
         }
+        if (!in_array('visibility', $offCols, true)) {
+            try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public' AFTER `status`"); } catch (Exception $e) {}
+        } else {
+            try {
+                $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public'");
+            } catch (Exception $e) {}
+        }
         try {
             $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `status` VARCHAR(50) NOT NULL DEFAULT 'active'");
         } catch (Exception $e) {}
@@ -281,6 +288,9 @@ function auto_ensure_all_schema_tables($pdo)
         }
         if (!in_array('created_by', $aoaCols, true)) {
             try { $pdo->exec("ALTER TABLE `affiliate_offer_approval` ADD COLUMN `created_by` VARCHAR(100) DEFAULT NULL AFTER `notes`"); } catch (Exception $e) {}
+        }
+        if (!in_array('approved_by', $aoaCols, true)) {
+            try { $pdo->exec("ALTER TABLE `affiliate_offer_approval` ADD COLUMN `approved_by` INT DEFAULT NULL AFTER `approved_at`"); } catch (Exception $e) {}
         }
 
         // 6. Ensure Columns in `postback_logs`

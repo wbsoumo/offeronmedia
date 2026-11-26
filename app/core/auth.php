@@ -941,8 +941,61 @@ function auto_ensure_schema($pdo)
         if (!in_array('currency', $offCols, true)) {
             try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `currency` VARCHAR(10) NOT NULL DEFAULT 'USD' AFTER `revenue`"); } catch (Exception $e) {}
         }
+        if (!in_array('visibility', $offCols, true)) {
+            try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public' AFTER `status`"); } catch (Exception $e) {}
+        } else {
+            try { $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public'"); } catch (Exception $e) {}
+        }
     } catch (Exception $e) {
         // Silently continue if permissions restrict ALTER TABLE
     }
+}
+
+/* =================================================
+   OFFER VISIBILITY HELPERS
+================================================= */
+
+/**
+ * Normalize offer visibility into one of: public, need_approval, private
+ */
+function normalize_offer_visibility($visibility)
+{
+    $v = strtolower(trim((string)$visibility));
+    if (in_array($v, ['public', 'need_approval', 'private'], true)) {
+        return $v;
+    }
+    return 'public';
+}
+
+/**
+ * Get display metadata (label, icon, bootstrap badge) for an offer visibility value
+ */
+function get_offer_visibility_meta($visibility)
+{
+    $v = normalize_offer_visibility($visibility);
+    $map = [
+        'public' => [
+            'value' => 'public',
+            'label' => 'Public',
+            'icon'  => 'fa-globe',
+            'badge' => 'success',
+            'desc'  => 'Visible & open to all affiliates',
+        ],
+        'need_approval' => [
+            'value' => 'need_approval',
+            'label' => 'Need for Approval',
+            'icon'  => 'fa-user-check',
+            'badge' => 'info',
+            'desc'  => 'Visible to affiliates; requires request & approval',
+        ],
+        'private' => [
+            'value' => 'private',
+            'label' => 'Private',
+            'icon'  => 'fa-lock',
+            'badge' => 'warning',
+            'desc'  => 'Hidden; only assigned/approved affiliates',
+        ],
+    ];
+    return $map[$v];
 }
 

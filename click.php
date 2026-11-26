@@ -117,8 +117,8 @@ if (in_array($approvalStatus, ['rejected', 'blocked', 'suspended'], true)) {
     exit('OFFER_ACCESS_DENIED: Publisher access to this offer has been rejected or blocked.');
 }
 
-// 2. If offer is non-public (private or requires approval), it must have status = 'approved'
-$visibility = strtolower($offer['visibility'] ?? 'public');
+// 2. If offer is non-public (private or need_approval), it must have status = 'approved'
+$visibility = strtolower(trim((string)($offer['visibility'] ?? '')) ?: 'public');
 if ($visibility !== 'public' && $approvalStatus !== 'approved') {
     http_response_code(403);
     exit('AFFILIATE_NOT_APPROVED');

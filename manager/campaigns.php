@@ -234,6 +234,7 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
         .card-custom { border-radius: 12px; border: none; box-shadow: 0 4px 18px rgba(0,0,0,0.06); background: #ffffff; }
         .visibility-badge { padding: 5px 10px; border-radius: 20px; font-weight: 700; font-size: 11px; text-transform: uppercase; display: inline-flex; align-items: center; }
         .visibility-public { background: #dcfce7; color: #15803d; }
+        .visibility-need_approval { background: #e0f2fe; color: #0369a1; }
         .visibility-private { background: #fef3c7; color: #b45309; }
         .pub-checkbox-list { max-height: 200px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; background: #f8fafc; }
     </style>
@@ -298,7 +299,7 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                 <i class="fas fa-inbox mr-2"></i>Pending Offer Requests Queue
                                 <span class="badge badge-warning text-dark ml-2"><?php echo count($pendingOfferRequests); ?> Pending Applications</span>
                             </h4>
-                            <p class="small text-muted mb-0">Affiliates who have applied for private campaigns and are awaiting your authorization.</p>
+                            <p class="small text-muted mb-0">Affiliates who have requested campaign access and are awaiting your authorization.</p>
                         </div>
                     </div>
 
@@ -324,7 +325,12 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         <small class="d-block text-muted"><?php echo htmlspecialchars($por['publisher_email']); ?> <?php echo $por['publisher_company'] ? '• ' . htmlspecialchars($por['publisher_company']) : ''; ?></small>
                                     </td>
                                     <td>
+                                        <?php $porVisMeta = get_offer_visibility_meta($por['visibility'] ?? 'public'); ?>
                                         <strong class="text-primary">#<?php echo $por['offer_id']; ?> - <?php echo htmlspecialchars($por['offer_name']); ?></strong>
+                                        <div><span class="badge badge-<?php echo $porVisMeta['badge']; ?>"><i class="fas <?php echo $porVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($porVisMeta['label']); ?></span></div>
+                                        <?php if (!empty($por['notes'])): ?>
+                                            <small class="d-block text-muted mt-1"><i class="fas fa-comment-alt mr-1"></i><?php echo htmlspecialchars($por['notes']); ?></small>
+                                        <?php endif; ?>
                                         <small class="d-block text-muted">Applied: <?php echo date('M d, Y h:i A', strtotime($por['created_at'])); ?></small>
                                     </td>
                                     <td>
@@ -369,6 +375,7 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                         </h4>
                         <div class="small text-muted">
                             <span class="mr-3"><i class="fas fa-globe text-success mr-1"></i> Public: All Publishers</span>
+                            <span class="mr-3"><i class="fas fa-user-check text-info mr-1"></i> Need for Approval: Request &amp; Approve</span>
                             <span><i class="fas fa-lock text-warning mr-1"></i> Private: Assigned Only</span>
                         </div>
                     </div>
@@ -390,7 +397,7 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                             </thead>
                             <tbody>
                                 <?php foreach ($offers as $o): 
-                                    $isPrivate = strtolower($o['visibility'] ?? 'public') === 'private';
+                                    $visMeta = get_offer_visibility_meta($o['visibility'] ?? 'public');
                                     $assignedCount = (int)($o['my_assigned_count'] ?? 0);
                                 ?>
                                 <tr>
@@ -400,15 +407,9 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                     </td>
                                     <td><span class="badge badge-info p-2"><?php echo htmlspecialchars($o['category'] ?: 'General'); ?></span></td>
                                     <td>
-                                        <?php if ($isPrivate): ?>
-                                            <span class="visibility-badge visibility-private" title="Restricted - Only explicitly assigned publishers can view">
-                                                <i class="fas fa-lock mr-1"></i> Private
-                                            </span>
-                                        <?php else: ?>
-                                            <span class="visibility-badge visibility-public" title="Public - Visible to all publishers">
-                                                <i class="fas fa-globe mr-1"></i> Public
-                                            </span>
-                                        <?php endif; ?>
+                                        <span class="visibility-badge visibility-<?php echo $visMeta['value']; ?>" title="<?php echo htmlspecialchars($visMeta['desc']); ?>">
+                                            <i class="fas <?php echo $visMeta['icon']; ?> mr-1"></i> <?php echo htmlspecialchars($visMeta['label']); ?>
+                                        </span>
                                     </td>
                                     <td>
                                         <strong class="text-success"><?php echo format_currency($o['payout'], $o['currency'] ?? 'USD'); ?></strong>
@@ -530,11 +531,8 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         <td>
                                             <strong class="text-primary">#<?php echo $ma['offer_id']; ?> - <?php echo htmlspecialchars($ma['offer_name']); ?></strong>
                                             <div>
-                                                <?php if ($ma['visibility'] === 'private'): ?>
-                                                    <span class="badge badge-warning text-dark"><i class="fas fa-lock mr-1"></i>Private</span>
-                                                <?php else: ?>
-                                                    <span class="badge badge-success"><i class="fas fa-globe mr-1"></i>Public</span>
-                                                <?php endif; ?>
+                                                <?php $maVisMeta = get_offer_visibility_meta($ma['visibility'] ?? 'public'); ?>
+                                                <span class="badge badge-<?php echo $maVisMeta['badge']; ?>"><i class="fas <?php echo $maVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($maVisMeta['label']); ?></span>
                                             </div>
                                         </td>
                                         <td>
@@ -754,8 +752,11 @@ function openAssignModal(offerId, offerName, visibility, defaultPayout) {
     
     var badgeContainer = document.getElementById('modalOfferVisibilityBadge');
     if (badgeContainer) {
-        if (visibility && String(visibility).toLowerCase() === 'private') {
+        var vis = visibility ? String(visibility).toLowerCase() : 'public';
+        if (vis === 'private') {
             badgeContainer.innerHTML = '<span class="visibility-badge visibility-private"><i class="fas fa-lock mr-1"></i> Private</span>';
+        } else if (vis === 'need_approval') {
+            badgeContainer.innerHTML = '<span class="visibility-badge visibility-need_approval"><i class="fas fa-user-check mr-1"></i> Need for Approval</span>';
         } else {
             badgeContainer.innerHTML = '<span class="visibility-badge visibility-public"><i class="fas fa-globe mr-1"></i> Public</span>';
         }

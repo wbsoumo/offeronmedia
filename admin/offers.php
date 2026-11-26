@@ -626,9 +626,14 @@ foreach ($revBreakdown as $rb) {
             color: #28a745;
         }
         
+        .visibility-need_approval {
+            background: rgba(14, 165, 233, 0.12);
+            color: #0284c7;
+        }
+
         .visibility-private {
-            background: rgba(108, 117, 125, 0.1);
-            color: #6c757d;
+            background: rgba(245, 158, 11, 0.15);
+            color: #b45309;
         }
         
         .table-responsive {
@@ -1182,6 +1187,16 @@ foreach ($revBreakdown as $rb) {
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
+
+                                <div class="filter-group">
+                                    <label for="visibility"><i class="fas fa-eye mr-1"></i> Visibility</label>
+                                    <select name="visibility" id="visibility" class="filter-control">
+                                        <option value="all" <?php echo $visibilityFilter === 'all' ? 'selected' : ''; ?>>All Visibility</option>
+                                        <option value="public" <?php echo $visibilityFilter === 'public' ? 'selected' : ''; ?>>Public</option>
+                                        <option value="need_approval" <?php echo $visibilityFilter === 'need_approval' ? 'selected' : ''; ?>>Need for Approval</option>
+                                        <option value="private" <?php echo $visibilityFilter === 'private' ? 'selected' : ''; ?>>Private</option>
+                                    </select>
+                                </div>
                                 
                                 <div class="filter-group">
                                     <label for="sort"><i class="fas fa-sort mr-1"></i> Sort By</label>
@@ -1284,7 +1299,8 @@ foreach ($revBreakdown as $rb) {
                                         <tbody>
                                             <?php foreach ($offers as $offer): 
                                                 $statusClass = 'status-' . $offer['status'];
-                                                $visibilityClass = 'visibility-' . ($offer['visibility'] ?? 'public');
+                                                $visMeta = get_offer_visibility_meta($offer['visibility'] ?? 'public');
+                                                $visibilityClass = 'visibility-' . $visMeta['value'];
                                                 $profit = $offer['profit'] ?? 0;
                                             ?>
                                             <tr>
@@ -1350,8 +1366,8 @@ foreach ($revBreakdown as $rb) {
                                                 </td>
                                                 <td>
                                                     <span class="visibility-badge <?php echo $visibilityClass; ?>">
-                                                        <i class="fas fa-<?php echo $offer['visibility'] === 'public' ? 'globe' : 'lock'; ?> mr-1"></i>
-                                                        <?php echo ucfirst($offer['visibility'] ?? 'public'); ?>
+                                                        <i class="fas <?php echo $visMeta['icon']; ?> mr-1"></i>
+                                                        <?php echo htmlspecialchars($visMeta['label']); ?>
                                                     </span>
                                                 </td>
                                                 <td>

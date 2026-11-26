@@ -10,13 +10,14 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     $name = trim($_POST['name']);
     $url  = trim($_POST['url']);
     $payout = (float)$_POST['payout'];
+    $visibility = normalize_offer_visibility($_POST['visibility'] ?? 'public');
 
     $token = bin2hex(random_bytes(16));
 
     $stmt = $pdo->prepare("
         INSERT INTO offers
-        (advertiser_id, offer_name, offer_url, payout, revenue, postback_token, status, created_at)
-        VALUES (:aid,:n,:u,:p,:r,:t,'pending',NOW())
+        (advertiser_id, offer_name, offer_url, payout, revenue, postback_token, visibility, status, created_at)
+        VALUES (:aid,:n,:u,:p,:r,:t,:v,'pending',NOW())
     ");
     $stmt->execute([
         'aid'=>$advId,
@@ -24,7 +25,8 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         'u'=>$url,
         'p'=>$payout,
         'r'=>$payout * 1.3,
-        't'=>$token
+        't'=>$token,
+        'v'=>$visibility
     ]);
 
     header("Location: offers.php");
@@ -36,5 +38,11 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 Name <input name="name" required><br>
 URL <input name="url" required><br>
 Payout <input type="number" step="0.01" name="payout" required><br>
+Visibility
+<select name="visibility">
+    <option value="public">Public</option>
+    <option value="need_approval">Need for Approval</option>
+    <option value="private">Private</option>
+</select><br>
 <button>Create</button>
 </form>

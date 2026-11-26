@@ -230,7 +230,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
    FETCH AFFILIATES & OFFERS
 ================================ */
 $affiliates = $pdo->query("SELECT user_id, name, email, company FROM users WHERE role_id = 3 AND status = 'active' ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
-$offers = $pdo->query("SELECT offer_id, offer_name, payout, status FROM offers WHERE LOWER(TRIM(status)) != 'archived' ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$offers = $pdo->query("SELECT offer_id, offer_name, payout, visibility, status FROM offers WHERE LOWER(TRIM(status)) != 'archived' ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 /* ===============================
    FETCH ALL ACCESS ASSIGNMENTS
@@ -255,6 +255,7 @@ $sql = "
         am.name AS manager_name,
         o.offer_id,
         o.offer_name,
+        o.visibility,
         o.currency,
         o.payout as original_payout
     FROM affiliate_offer_approval aoa
@@ -531,7 +532,12 @@ $pendingOfferCount = count($pendingRequests);
                                             <?php endif; ?>
                                         </td>
                                         <td>
+                                            <?php $pVisMeta = get_offer_visibility_meta($pReq['visibility'] ?? 'public'); ?>
                                             <strong class="text-primary">#<?php echo $pReq['offer_id']; ?> - <?php echo htmlspecialchars($pReq['offer_name']); ?></strong>
+                                            <div><span class="badge badge-<?php echo $pVisMeta['badge']; ?>"><i class="fas <?php echo $pVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($pVisMeta['label']); ?></span></div>
+                                            <?php if (!empty($pReq['notes'])): ?>
+                                                <small class="d-block text-muted mt-1"><i class="fas fa-comment-alt mr-1"></i><?php echo htmlspecialchars($pReq['notes']); ?></small>
+                                            <?php endif; ?>
                                         </td>
                                         <td>
                                             <span class="badge badge-light border font-weight-bold"><?php echo format_currency($pReq['original_payout'], $pReq['currency'] ?? 'USD'); ?></span>
@@ -731,7 +737,9 @@ $pendingOfferCount = count($pendingRequests);
                                         <?php endif; ?>
                                     </td>
                                     <td>
+                                        <?php $asVisMeta = get_offer_visibility_meta($as['visibility'] ?? 'public'); ?>
                                         <strong class="text-primary">#<?php echo $as['offer_id']; ?> - <?php echo htmlspecialchars($as['offer_name']); ?></strong>
+                                        <div><span class="badge badge-<?php echo $asVisMeta['badge']; ?>"><i class="fas <?php echo $asVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($asVisMeta['label']); ?></span></div>
                                     </td>
                                     <td>
                                         <strong class="text-success"><?php echo format_currency($as['custom_payout'] ?? $as['original_payout'], $as['currency']); ?></strong>

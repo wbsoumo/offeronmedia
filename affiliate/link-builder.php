@@ -23,7 +23,7 @@ $offersStmt = $pdo->prepare("
      AND aoa.affiliate_id = ?
     WHERE LOWER(TRIM(o.status)) IN ('approved', 'active', 'live')
       AND LOWER(TRIM(o.status)) != 'archived'
-      AND (LOWER(o.visibility) = 'public' OR aoa.status = 'approved')
+      AND (LOWER(TRIM(IFNULL(NULLIF(o.visibility, ''), 'public'))) = 'public' OR aoa.status = 'approved')
       AND (aoa.status IS NULL OR aoa.status NOT IN ('rejected', 'blocked', 'suspended'))
     ORDER BY o.offer_name ASC
 ");

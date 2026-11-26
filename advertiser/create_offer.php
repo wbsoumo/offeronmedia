@@ -51,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $totalCap           = (int)($_POST['total_cap'] ?? 0);
     $startDate          = !empty($_POST['start_date']) ? $_POST['start_date'] : null;
     $endDate            = !empty($_POST['end_date']) ? $_POST['end_date'] : null;
-    $visibility         = $_POST['visibility'] ?? 'public';
+    $visibility         = normalize_offer_visibility($_POST['visibility'] ?? 'public');
     $allowedCountries   = trim($_POST['allowed_countries'] ?? 'ALL');
     $blockedCountries   = trim($_POST['blocked_countries'] ?? '');
     
@@ -661,9 +661,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Campaign Visibility</label>
+                                        <?php $selectedVis = normalize_offer_visibility($_POST['visibility'] ?? 'public'); ?>
                                         <select name="visibility" class="form-control">
-                                            <option value="public">Public (Visible & available to all network affiliates)</option>
-                                            <option value="private">Private (Requires advertiser manual approval)</option>
+                                            <option value="public" <?php echo ($selectedVis === 'public') ? 'selected' : ''; ?>>Public (Visible & available to all network affiliates)</option>
+                                            <option value="need_approval" <?php echo ($selectedVis === 'need_approval') ? 'selected' : ''; ?>>Need for Approval (Visible; affiliates must request & get approved)</option>
+                                            <option value="private" <?php echo ($selectedVis === 'private') ? 'selected' : ''; ?>>Private (Hidden; only assigned/approved affiliates)</option>
                                         </select>
                                     </div>
                                 </div>

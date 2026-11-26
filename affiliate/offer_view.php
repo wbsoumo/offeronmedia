@@ -72,8 +72,8 @@ if (!$offer || $offerStatus === 'archived' || !in_array($offerStatus, ['approved
     ');
 }
 
-$visibility = strtolower($offer['visibility'] ?? 'public');
-$appStatus  = strtolower($offer['approval_status'] ?? '');
+$visibility = normalize_offer_visibility($offer['visibility'] ?? 'public');
+$appStatus  = strtolower(trim((string)($offer['approval_status'] ?? '')));
 
 // Rejection Gate: If affiliate is rejected or blocked for this offer, deny access
 if (in_array($appStatus, ['rejected', 'blocked', 'suspended'], true)) {
@@ -348,6 +348,23 @@ $trackingUrl = "https://offeronmedia.com/click.php?offer_id={$offerId}&aff_id={$
         <div class="content">
             <div class="container-fluid">
 
+                <?php if (!empty($_GET['requested'])): ?>
+                <div class="alert alert-success alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-check-circle mr-2"></i><strong>Request Submitted!</strong> Your request to promote this campaign has been sent to the Admin and your Account Manager. Once approved, your tracking link will unlock automatically.
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php elseif (!empty($_GET['already_requested'])): ?>
+                <div class="alert alert-info alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-clock mr-2"></i><strong>Pending Approval:</strong> You have already submitted a request for this campaign. Please wait for Admin or Account Manager approval.
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php elseif (!empty($_GET['error'])): ?>
+                <div class="alert alert-danger alert-dismissible fade show shadow-sm" role="alert">
+                    <i class="fas fa-exclamation-triangle mr-2"></i><?php echo htmlspecialchars($_GET['error']); ?>
+                    <button type="button" class="close" data-dismiss="alert"><span>&times;</span></button>
+                </div>
+                <?php endif; ?>
+
                 <!-- Hero Banner -->
                 <div class="hero-banner">
                     <div class="d-flex justify-content-between align-items-center flex-wrap">
@@ -421,11 +438,27 @@ $trackingUrl = "https://offeronmedia.com/click.php?offer_id={$offerId}&aff_id={$
                                 <div class="form-group mb-2">
                                     <input type="text" id="sub2Input" class="form-control" placeholder="Enter sub2 (e.g. campaign_01)" oninput="updateTrackingUrl()">
                                 </div>
+                            <?php elseif ($appStatus === 'pending'): ?>
+                                <div class="alert alert-info p-4 mb-0" style="border-radius: 10px;">
+                                    <h5 class="font-weight-bold mb-2"><i class="fas fa-clock mr-2"></i> Approval Pending</h5>
+                                    <p class="mb-2">Your request to run this campaign is currently awaiting approval from the Network Admin or your Account Manager.</p>
+                                    <p class="mb-0 small">Once approved, your S2S tracking link will appear right here and you can start sending traffic.</p>
+                                </div>
                             <?php else: ?>
-                                <div class="alert alert-warning p-3">
-                                    <h5><i class="fas fa-lock mr-2"></i> Approval Required</h5>
-                                    <p class="mb-0">This campaign offer requires admin approval before you can access tracking links.</p>
-                                    <a href="request_offer.php?id=<?php echo $offerId; ?>" class="btn btn-warning font-weight-bold mt-2"><i class="fas fa-paper-plane mr-1"></i> Request Access</a>
+                                <div class="alert alert-warning p-4 mb-0" style="border-radius: 10px;">
+                                    <h5 class="font-weight-bold mb-2"><i class="fas fa-user-check mr-2"></i> Approval Required</h5>
+                                    <p class="mb-3">This campaign requires approval from the Network Admin or your Account Manager before you can access tracking links and start traffic.</p>
+                                    <form method="post" action="request_offer.php">
+                                        <input type="hidden" name="offer_id" value="<?php echo $offerId; ?>">
+                                        <input type="hidden" name="redirect" value="view">
+                                        <div class="form-group mb-3">
+                                            <label class="font-weight-bold small text-dark">Traffic Source / Promotion Note (Optional)</label>
+                                            <input type="text" name="notes" class="form-control" placeholder="e.g. Facebook Ads / Push Traffic, 50 leads/day">
+                                        </div>
+                                        <button type="submit" class="btn btn-warning font-weight-bold px-4">
+                                            <i class="fas fa-paper-plane mr-1"></i> Request Access
+                                        </button>
+                                    </form>
                                 </div>
                             <?php endif; ?>
                         </div>
@@ -451,7 +484,12 @@ $trackingUrl = "https://offeronmedia.com/click.php?offer_id={$offerId}&aff_id={$
                                 </tr>
                                 <tr>
                                     <th class="text-muted font-weight-normal">Access Visibility:</th>
-                                    <td><span class="badge badge-success p-2"><?php echo strtoupper($offer['visibility']); ?></span></td>
+                                    <td>
+                                        <?php $visMeta = get_offer_visibility_meta($offer['visibility'] ?? 'public'); ?>
+                                        <span class="badge badge-<?php echo $visMeta['badge']; ?> p-2">
+                                            <i class="fas <?php echo $visMeta['icon']; ?> mr-1"></i> <?php echo htmlspecialchars($visMeta['label']); ?>
+                                        </span>
+                                    </td>
                                 </tr>
                             </table>
                         </div>

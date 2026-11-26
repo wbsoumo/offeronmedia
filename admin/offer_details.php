@@ -361,10 +361,15 @@ $notes = [
             background: rgba(40, 167, 69, 0.15);
             color: #28a745;
         }
+
+        .visibility-need_approval {
+            background: rgba(14, 165, 233, 0.15);
+            color: #0284c7;
+        }
         
         .visibility-private {
-            background: rgba(108, 117, 125, 0.15);
-            color: #6c757d;
+            background: rgba(245, 158, 11, 0.15);
+            color: #b45309;
         }
         
         .metric-card {
@@ -764,9 +769,10 @@ $notes = [
                                 <span class="badge badge-<?php echo ($offer['status'] === 'active' || $offer['status'] === 'approved') ? 'success' : 'secondary'; ?> p-2 mr-2">
                                     <?php echo ucfirst($offer['status']); ?>
                                 </span>
+                                <?php $visMeta = get_offer_visibility_meta($offer['visibility'] ?? 'public'); ?>
                                 <span class="badge badge-light p-2">
-                                    <i class="fas fa-<?php echo ($offer['visibility'] ?? 'public') == 'public' ? 'globe' : 'lock'; ?> mr-1"></i>
-                                    <?php echo ucfirst($offer['visibility'] ?? 'public'); ?>
+                                    <i class="fas <?php echo $visMeta['icon']; ?> mr-1"></i>
+                                    <?php echo htmlspecialchars($visMeta['label']); ?>
                                 </span>
                             </div>
                             <p class="mb-0 text-white-50 small">

@@ -87,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $totalCap           = (int)$_POST['total_cap'] ?? 0;
     $startDate          = !empty($_POST['start_date']) ? $_POST['start_date'] : null;
     $endDate            = !empty($_POST['end_date']) ? $_POST['end_date'] : null;
-    $visibility         = $_POST['visibility'] ?? 'public';
+    $visibility         = normalize_offer_visibility($_POST['visibility'] ?? 'public');
     $allowedCountries   = trim($_POST['allowed_countries'] ?? '');
     $blockedCountries   = trim($_POST['blocked_countries'] ?? '');
 
@@ -943,9 +943,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     
                                     <div class="form-group-enhanced">
                                         <label>Visibility</label>
+                                        <?php $currentVis = normalize_offer_visibility($offer['visibility'] ?? 'public'); ?>
                                         <select name="visibility" class="form-control">
-                                            <option value="public" <?php echo ($offer['visibility'] ?? '') == 'public' ? 'selected' : ''; ?>>Public (All affiliates)</option>
-                                            <option value="private" <?php echo ($offer['visibility'] ?? '') == 'private' ? 'selected' : ''; ?>>Private (Selected affiliates)</option>
+                                            <option value="public" <?php echo ($currentVis === 'public') ? 'selected' : ''; ?>>Public (All affiliates)</option>
+                                            <option value="need_approval" <?php echo ($currentVis === 'need_approval') ? 'selected' : ''; ?>>Need for Approval (Request & approve)</option>
+                                            <option value="private" <?php echo ($currentVis === 'private') ? 'selected' : ''; ?>>Private (Selected affiliates)</option>
                                         </select>
                                     </div>
                                 </div>

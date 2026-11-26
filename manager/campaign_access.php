@@ -223,6 +223,7 @@ $pendingStmt = $pdo->prepare("
         u.email as publisher_email,
         u.company as publisher_company,
         o.offer_name,
+        o.visibility,
         o.payout as default_payout,
         o.currency
     FROM affiliate_offer_approval aoa
@@ -253,6 +254,7 @@ $regStmt = $pdo->prepare("
         u.email as publisher_email,
         u.company as publisher_company,
         o.offer_name,
+        o.visibility,
         o.payout as original_payout,
         o.currency
     FROM affiliate_offer_approval aoa
@@ -450,7 +452,12 @@ foreach ($assignments as $as) {
                                             <small class="d-block text-muted"><?php echo htmlspecialchars($pReq['publisher_email']); ?></small>
                                         </td>
                                         <td>
+                                            <?php $pVisMeta = get_offer_visibility_meta($pReq['visibility'] ?? 'public'); ?>
                                             <strong class="text-primary">#<?php echo $pReq['offer_id']; ?> - <?php echo htmlspecialchars($pReq['offer_name']); ?></strong>
+                                            <div><span class="badge badge-<?php echo $pVisMeta['badge']; ?>"><i class="fas <?php echo $pVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($pVisMeta['label']); ?></span></div>
+                                            <?php if (!empty($pReq['notes'])): ?>
+                                                <small class="d-block text-muted mt-1"><i class="fas fa-comment-alt mr-1"></i><?php echo htmlspecialchars($pReq['notes']); ?></small>
+                                            <?php endif; ?>
                                         </td>
                                         <td>
                                             <span class="badge badge-light border"><?php echo format_currency($pReq['default_payout'], $pReq['currency'] ?? 'USD'); ?></span>
@@ -639,7 +646,9 @@ foreach ($assignments as $as) {
                                         <small class="d-block text-muted"><?php echo htmlspecialchars($as['publisher_email']); ?></small>
                                     </td>
                                     <td>
+                                        <?php $asVisMeta = get_offer_visibility_meta($as['visibility'] ?? 'public'); ?>
                                         <strong class="text-primary">#<?php echo $as['offer_id']; ?> - <?php echo htmlspecialchars($as['offer_name']); ?></strong>
+                                        <div><span class="badge badge-<?php echo $asVisMeta['badge']; ?>"><i class="fas <?php echo $asVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($asVisMeta['label']); ?></span></div>
                                     </td>
                                     <td>
                                         <strong class="text-success"><?php echo format_currency($as['custom_payout'] ?? $as['original_payout'], $as['currency']); ?></strong>
