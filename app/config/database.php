@@ -224,23 +224,53 @@ function auto_ensure_all_schema_tables($pdo)
         }
 
         // 4. Ensure Columns in `offers`
-        $offCols = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_COLUMN);
-        if (!in_array('currency', $offCols, true)) {
-            try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `currency` VARCHAR(10) NOT NULL DEFAULT 'USD' AFTER `revenue`"); } catch (Exception $e) {}
+        $offColRows = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_ASSOC);
+        $offColMap = [];
+        foreach ($offColRows as $colRow) {
+            $offColMap[$colRow['Field']] = strtolower((string)($colRow['Type'] ?? ''));
         }
-        if (!in_array('cap_type', $offCols, true)) {
-            try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `cap_type` VARCHAR(20) NOT NULL DEFAULT 'conversions' AFTER `daily_cap`"); } catch (Exception $e) {}
+        $neededOfferCols = [
+            'objective'           => "VARCHAR(100) DEFAULT 'conversions'",
+            'kpi'                 => "TEXT DEFAULT NULL",
+            'allowed_traffic'     => "TEXT DEFAULT NULL",
+            'preview_url'         => "TEXT DEFAULT NULL",
+            'campaign_url'        => "TEXT DEFAULT NULL",
+            'conversion_tracking' => "VARCHAR(50) DEFAULT 'postback'",
+            'terms_required'      => "TINYINT(1) NOT NULL DEFAULT 0",
+            'payout_type'         => "VARCHAR(50) NOT NULL DEFAULT 'cpa'",
+            'currency'            => "VARCHAR(10) NOT NULL DEFAULT 'USD'",
+            'geo'                 => "VARCHAR(255) DEFAULT 'ALL'",
+            'country'             => "VARCHAR(255) DEFAULT 'US'",
+            'device_type'         => "VARCHAR(100) DEFAULT 'all'",
+            'browser_targeting'   => "TEXT DEFAULT NULL",
+            'daily_cap'           => "INT NOT NULL DEFAULT 0",
+            'total_cap'           => "INT NOT NULL DEFAULT 0",
+            'cap_type'            => "VARCHAR(20) NOT NULL DEFAULT 'conversions'",
+            'start_date'          => "DATETIME DEFAULT NULL",
+            'end_date'            => "DATETIME DEFAULT NULL",
+            'visibility'          => "VARCHAR(50) NOT NULL DEFAULT 'public'",
+            'allowed_countries'   => "TEXT DEFAULT NULL",
+            'blocked_countries'   => "TEXT DEFAULT NULL",
+            'postback_token'      => "VARCHAR(100) DEFAULT NULL",
+            'internal_note'       => "TEXT DEFAULT NULL",
+            'updated_at'          => "DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+        ];
+        foreach ($neededOfferCols as $colName => $colDef) {
+            if (!isset($offColMap[$colName])) {
+                try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `{$colName}` {$colDef}"); } catch (Exception $e) {}
+            }
         }
-        if (!in_array('visibility', $offCols, true)) {
-            try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public' AFTER `status`"); } catch (Exception $e) {}
-        } else {
-            try {
-                $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public'");
-            } catch (Exception $e) {}
+        if (isset($offColMap['visibility']) && strpos($offColMap['visibility'], 'varchar') !== 0) {
+            try { $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public'"); } catch (Exception $e) {}
         }
-        try {
-            $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `status` VARCHAR(50) NOT NULL DEFAULT 'active'");
-        } catch (Exception $e) {}
+        if (isset($offColMap['status']) && strpos($offColMap['status'], 'varchar') !== 0) {
+            try { $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `status` VARCHAR(50) NOT NULL DEFAULT 'active'"); } catch (Exception $e) {}
+        }
+        foreach (['objective', 'payout_type', 'conversion_tracking', 'device_type'] as $enumCol) {
+            if (isset($offColMap[$enumCol]) && strpos($offColMap[$enumCol], 'enum') === 0) {
+                try { $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `{$enumCol}` {$neededOfferCols[$enumCol]}"); } catch (Exception $e) {}
+            }
+        }
         try {
             $pdo->exec("UPDATE `offers` SET `status` = 'archived' WHERE `status` = '' OR `status` IS NULL OR `status` = '0' OR LOWER(TRIM(`status`)) LIKE 'archiv%'");
         } catch (Exception $e) {}

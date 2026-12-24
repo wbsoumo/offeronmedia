@@ -91,79 +91,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
 
         try {
-            $stmt = $pdo->prepare("
-                INSERT INTO offers (
-                    advertiser_id,
-                    offer_name,
-                    offer_description,
-                    objective,
-                    kpi,
-                    allowed_traffic,
-                    offer_url,
-                    preview_url,
-                    campaign_url,
-                    conversion_tracking,
-                    terms_required,
-                    category,
-                    status,
-                    internal_note,
-                    revenue,
-                    payout,
-                    payout_type,
-                    currency,
-                    geo,
-                    country,
-                    device_type,
-                    browser_targeting,
-                    daily_cap,
-                    total_cap,
-                    cap_type,
-                    start_date,
-                    end_date,
-                    visibility,
-                    allowed_countries,
-                    blocked_countries,
-                    postback_token,
-                    created_at,
-                    updated_at
-                ) VALUES (
-                    :advertiser_id,
-                    :offer_name,
-                    :offer_description,
-                    :objective,
-                    :kpi,
-                    :allowed_traffic,
-                    :offer_url,
-                    :preview_url,
-                    :campaign_url,
-                    :conversion_tracking,
-                    :terms_required,
-                    :category,
-                    :status,
-                    :internal_note,
-                    :revenue,
-                    :payout,
-                    :payout_type,
-                    :currency,
-                    :geo,
-                    :country,
-                    :device_type,
-                    :browser_targeting,
-                    :daily_cap,
-                    :total_cap,
-                    :cap_type,
-                    :start_date,
-                    :end_date,
-                    :visibility,
-                    :allowed_countries,
-                    :blocked_countries,
-                    :postback_token,
-                    NOW(),
-                    NOW()
-                )
-            ");
+            $existingCols = [];
+            try {
+                $existingCols = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_COLUMN);
+            } catch (Exception $colEx) {}
 
-            $stmt->execute([
+            $insertData = [
                 'advertiser_id'       => $advertiserId,
                 'offer_name'          => $title,
                 'offer_description'   => $description,
@@ -175,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'campaign_url'        => $campaignUrl,
                 'conversion_tracking' => $conversionTracking,
                 'terms_required'      => $termsRequired,
-                'category'            => $category,
+                'category'            => $category ?: 'General',
                 'status'              => $status,
                 'internal_note'       => $note,
                 'revenue'             => $revenue,
@@ -195,7 +128,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'allowed_countries'   => $allowedCountries,
                 'blocked_countries'   => $blockedCountries,
                 'postback_token'      => $postbackToken
-            ]);
+            ];
+
+            if (!empty($existingCols)) {
+                $insertData = array_intersect_key($insertData, array_flip($existingCols));
+            }
+
+            $colsSql = array_keys($insertData);
+            $valsSql = array_map(function ($col) {
+                return ':' . $col;
+            }, $colsSql);
+
+            if (empty($existingCols) || in_array('created_at', $existingCols, true)) {
+                $colsSql[] = 'created_at';
+                $valsSql[] = 'NOW()';
+            }
+            if (empty($existingCols) || in_array('updated_at', $existingCols, true)) {
+                $colsSql[] = 'updated_at';
+                $valsSql[] = 'NOW()';
+            }
+
+            $stmt = $pdo->prepare(
+                "INSERT INTO offers (" . implode(', ', $colsSql) . ") VALUES (" . implode(', ', $valsSql) . ")"
+            );
+            $stmt->execute($insertData);
 
             $newOfferId = $pdo->lastInsertId();
             $newPostbackToken = $postbackToken;
@@ -206,6 +162,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+$formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -453,8 +410,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     </div>
                 </div>
 
+                <!-- Client-Side Validation Alert -->
+                <div id="wizardClientAlert" class="alert alert-danger alert-dismissible fade show shadow-sm d-none" role="alert">
+                    <h5><i class="icon fas fa-exclamation-triangle"></i> Action Required</h5>
+                    <p class="mb-0" id="wizardClientAlertText"></p>
+                </div>
+
                 <!-- Form Wizard Form -->
-                <form method="post" id="adminCampaignForm">
+                <form method="post" id="adminCampaignForm" novalidate>
                     <div class="card card-custom p-4">
 
                         <!-- STEP 1: ADVERTISER & BASIC INFORMATION -->
@@ -464,16 +427,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                             <div class="form-group mb-4 bg-light p-3 rounded border">
                                 <label class="font-weight-bold text-dark">Assign Advertiser Account <span class="text-danger">*</span></label>
-                                <select name="advertiser_id" class="form-control form-control-lg select2" required>
+                                <select name="advertiser_id" id="advertiser_id_select" class="form-control form-control-lg select2" required>
                                     <option value="">Select Advertiser Account...</option>
                                     <?php foreach ($advertisers as $adv): ?>
-                                    <option value="<?php echo $adv['user_id']; ?>" <?php echo (isset($_POST['advertiser_id']) && $_POST['advertiser_id'] == $adv['user_id']) ? 'selected' : ''; ?>>
+                                    <option value="<?php echo $adv['user_id']; ?>" <?php echo (isset($formPost['advertiser_id']) && $formPost['advertiser_id'] == $adv['user_id']) ? 'selected' : ''; ?>>
                                         <?php echo htmlspecialchars($adv['name']); ?> 
                                         <?php if ($adv['company']): ?>(<?php echo htmlspecialchars($adv['company']); ?>)<?php endif; ?> 
                                         - <?php echo htmlspecialchars($adv['email']); ?>
                                     </option>
                                     <?php endforeach; ?>
                                 </select>
+                                <?php if (empty($advertisers)): ?>
+                                <small class="text-danger d-block mt-2">
+                                    <i class="fas fa-exclamation-circle mr-1"></i>No active advertiser accounts found. Please <a href="create_advertiser.php" class="font-weight-bold">create or activate an advertiser</a> first.
+                                </small>
+                                <?php endif; ?>
                             </div>
 
                             <!-- Quick Preset Templates -->
@@ -491,18 +459,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-8">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Campaign Title <span class="text-danger">*</span></label>
-                                        <input type="text" name="title" id="campaign_title" class="form-control form-control-lg" placeholder="e.g. Premium VPN - Global Subscription Promo" required value="<?php echo htmlspecialchars($_POST['title'] ?? ''); ?>">
+                                        <input type="text" name="title" id="campaign_title" class="form-control form-control-lg" placeholder="e.g. Premium VPN - Global Subscription Promo" required value="<?php echo htmlspecialchars($formPost['title'] ?? ''); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Objective <span class="text-danger">*</span></label>
+                                        <?php $selObj = $formPost['objective'] ?? 'conversions'; ?>
                                         <select name="objective" id="campaign_objective" class="form-control form-control-lg">
-                                            <option value="conversions">Conversions / Sales</option>
-                                            <option value="leads">Lead Generation (CPL)</option>
-                                            <option value="app_install">Mobile App Install (CPI)</option>
-                                            <option value="registrations">User Registrations</option>
-                                            <option value="downloads">Software Download</option>
+                                            <option value="conversions" <?php echo ($selObj === 'conversions') ? 'selected' : ''; ?>>Conversions / Sales</option>
+                                            <option value="leads" <?php echo ($selObj === 'leads') ? 'selected' : ''; ?>>Lead Generation (CPL)</option>
+                                            <option value="app_install" <?php echo ($selObj === 'app_install') ? 'selected' : ''; ?>>Mobile App Install (CPI)</option>
+                                            <option value="registrations" <?php echo ($selObj === 'registrations') ? 'selected' : ''; ?>>User Registrations</option>
+                                            <option value="downloads" <?php echo ($selObj === 'downloads') ? 'selected' : ''; ?>>Software Download</option>
                                         </select>
                                     </div>
                                 </div>
@@ -512,27 +481,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Category</label>
+                                        <?php $selCat = $formPost['category'] ?? ''; ?>
                                         <select name="category" id="campaign_category" class="form-control select2">
                                             <option value="">Select Category</option>
                                             <?php foreach ($categories as $cat): ?>
-                                                <option value="<?php echo htmlspecialchars($cat); ?>"><?php echo htmlspecialchars($cat); ?></option>
+                                                <option value="<?php echo htmlspecialchars($cat); ?>" <?php echo ($selCat === $cat) ? 'selected' : ''; ?>><?php echo htmlspecialchars($cat); ?></option>
                                             <?php endforeach; ?>
-                                            <option value="_custom">+ Create Custom Category</option>
+                                            <option value="_custom" <?php echo ($selCat === '_custom') ? 'selected' : ''; ?>>+ Create Custom Category</option>
                                         </select>
-                                        <input type="text" name="custom_category" id="custom_category_input" class="form-control mt-2" style="display:none;" placeholder="Enter custom category name">
+                                        <input type="text" name="custom_category" id="custom_category_input" class="form-control mt-2" style="<?php echo ($selCat === '_custom') ? '' : 'display:none;'; ?>" placeholder="Enter custom category name" value="<?php echo htmlspecialchars($formPost['custom_category'] ?? ''); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">KPI Criteria</label>
-                                        <input type="text" name="kpi" id="campaign_kpi" class="form-control" placeholder="e.g. Minimum $20 deposit required" value="<?php echo htmlspecialchars($_POST['kpi'] ?? ''); ?>">
+                                        <input type="text" name="kpi" id="campaign_kpi" class="form-control" placeholder="e.g. Minimum $20 deposit required" value="<?php echo htmlspecialchars($formPost['kpi'] ?? ''); ?>">
                                     </div>
                                 </div>
                             </div>
 
                             <div class="form-group mb-4">
                                 <label class="font-weight-bold">Campaign Description & Publisher Terms</label>
-                                <textarea name="description" id="campaign_description" class="form-control" rows="4" placeholder="Provide offer rules, restrictions, and conversion instructions for publishers..."><?php echo htmlspecialchars($_POST['description'] ?? ''); ?></textarea>
+                                <textarea name="description" id="campaign_description" class="form-control" rows="4" placeholder="Provide offer rules, restrictions, and conversion instructions for publishers..."><?php echo htmlspecialchars($formPost['description'] ?? ''); ?></textarea>
                             </div>
 
                             <div class="text-right mt-4">
@@ -549,7 +519,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <label class="font-weight-bold">Campaign Target URL <span class="text-danger">*</span></label>
                                 <div class="input-group input-group-lg">
                                     <div class="input-group-prepend"><span class="input-group-text"><i class="fas fa-globe"></i></span></div>
-                                    <input type="url" name="campaign_url" id="campaign_url" class="form-control" placeholder="https://advertiser.com/landing?click_id={click_id}" required value="<?php echo htmlspecialchars($_POST['campaign_url'] ?? ''); ?>">
+                                    <input type="url" name="campaign_url" id="campaign_url" class="form-control" placeholder="https://advertiser.com/landing?click_id={click_id}" required value="<?php echo htmlspecialchars($formPost['campaign_url'] ?? ''); ?>">
                                 </div>
                                 <div class="mt-2">
                                     <span class="text-muted small d-block mb-1">Click tokens to insert into URL (Offer18 Standard Tokens):</span>
@@ -571,15 +541,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Preview Landing Page URL</label>
-                                        <input type="url" name="preview_url" class="form-control" placeholder="https://advertiser.com/preview" value="<?php echo htmlspecialchars($_POST['preview_url'] ?? ''); ?>">
+                                        <input type="url" name="preview_url" id="preview_url" class="form-control" placeholder="https://advertiser.com/preview" value="<?php echo htmlspecialchars($formPost['preview_url'] ?? ''); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Conversion Tracking Protocol</label>
+                                        <?php $selTrack = $formPost['conversion_tracking'] ?? 'postback'; ?>
                                         <select name="conversion_tracking" class="form-control">
-                                            <option value="postback">Server-to-Server (S2S Postback URL)</option>
-                                            <option value="pixel">Client-side Tracking Pixel</option>
+                                            <option value="postback" <?php echo ($selTrack === 'postback') ? 'selected' : ''; ?>>Server-to-Server (S2S Postback URL)</option>
+                                            <option value="pixel" <?php echo ($selTrack === 'pixel') ? 'selected' : ''; ?>>Client-side Tracking Pixel</option>
                                         </select>
                                     </div>
                                 </div>
@@ -589,7 +560,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Visibility Access</label>
-                                        <?php $selectedVis = normalize_offer_visibility($_POST['visibility'] ?? 'public'); ?>
+                                        <?php $selectedVis = normalize_offer_visibility($formPost['visibility'] ?? 'public'); ?>
                                         <select name="visibility" class="form-control">
                                             <option value="public" <?php echo ($selectedVis === 'public') ? 'selected' : ''; ?>>Public (Visible & open to all network publishers)</option>
                                             <option value="need_approval" <?php echo ($selectedVis === 'need_approval') ? 'selected' : ''; ?>>Need for Approval (Visible; publishers must request & get approved)</option>
@@ -600,7 +571,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4 mt-4 pt-2">
                                         <div class="custom-control custom-checkbox">
-                                            <input type="checkbox" name="terms_required" class="custom-control-input" id="terms_required" value="1">
+                                            <input type="checkbox" name="terms_required" class="custom-control-input" id="terms_required" value="1" <?php echo !empty($formPost['terms_required']) ? 'checked' : ''; ?>>
                                             <label class="custom-control-label font-weight-bold" for="terms_required">Require affiliates to accept terms before generating tracking links</label>
                                         </div>
                                     </div>
@@ -622,13 +593,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Allowed Countries (Comma Separated)</label>
-                                        <input type="text" name="allowed_countries" class="form-control" placeholder="ALL or IN, US, UK, CA" value="ALL">
+                                        <input type="text" name="allowed_countries" class="form-control" placeholder="ALL or IN, US, UK, CA" value="<?php echo htmlspecialchars($formPost['allowed_countries'] ?? 'ALL'); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Blocked Countries</label>
-                                        <input type="text" name="blocked_countries" class="form-control" placeholder="e.g. RU, CN, PK">
+                                        <input type="text" name="blocked_countries" class="form-control" placeholder="e.g. RU, CN, PK" value="<?php echo htmlspecialchars($formPost['blocked_countries'] ?? ''); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -637,17 +608,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Device Targeting</label>
+                                        <?php $selDev = $formPost['device_targeting'] ?? 'all'; ?>
                                         <select name="device_targeting" class="form-control">
-                                            <option value="all">All Devices (Desktop & Mobile)</option>
-                                            <option value="mobile">Mobile Only (iOS & Android)</option>
-                                            <option value="desktop">Desktop / Laptop Only</option>
+                                            <option value="all" <?php echo ($selDev === 'all') ? 'selected' : ''; ?>>All Devices (Desktop & Mobile)</option>
+                                            <option value="mobile" <?php echo ($selDev === 'mobile') ? 'selected' : ''; ?>>Mobile Only (iOS & Android)</option>
+                                            <option value="desktop" <?php echo ($selDev === 'desktop') ? 'selected' : ''; ?>>Desktop / Laptop Only</option>
                                         </select>
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Primary Target Country</label>
-                                        <input type="text" name="country" class="form-control" placeholder="e.g. US" value="US">
+                                        <input type="text" name="country" class="form-control" placeholder="e.g. US" value="<?php echo htmlspecialchars($formPost['country'] ?? 'US'); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -656,22 +628,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-4">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Cap Enforcement Rule</label>
+                                        <?php $selCapType = $formPost['cap_type'] ?? 'conversions'; ?>
                                         <select name="cap_type" class="custom-select font-weight-bold">
-                                            <option value="conversions">Conversions / Leads (Offer18 Standard)</option>
-                                            <option value="clicks">Clicks / Traffic (Daily Click Cap)</option>
+                                            <option value="conversions" <?php echo ($selCapType === 'conversions') ? 'selected' : ''; ?>>Conversions / Leads (Offer18 Standard)</option>
+                                            <option value="clicks" <?php echo ($selCapType === 'clicks') ? 'selected' : ''; ?>>Clicks / Traffic (Daily Click Cap)</option>
                                         </select>
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Daily Cap Limit (0 = Unlimited)</label>
-                                        <input type="number" name="daily_cap" class="form-control" min="0" value="0">
+                                        <input type="number" name="daily_cap" class="form-control" min="0" value="<?php echo htmlspecialchars($formPost['daily_cap'] ?? '0'); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-4">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Total Lifetime Cap (0 = Unlimited)</label>
-                                        <input type="number" name="total_cap" class="form-control" min="0" value="0">
+                                        <input type="number" name="total_cap" class="form-control" min="0" value="<?php echo htmlspecialchars($formPost['total_cap'] ?? '0'); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -680,13 +653,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Start Date</label>
-                                        <input type="text" name="start_date" class="form-control flatpickr" placeholder="Select start date">
+                                        <input type="text" name="start_date" class="form-control flatpickr" placeholder="Select start date" value="<?php echo htmlspecialchars($formPost['start_date'] ?? ''); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Expiration Date</label>
-                                        <input type="text" name="end_date" class="form-control flatpickr" placeholder="Select expiration date">
+                                        <input type="text" name="end_date" class="form-control flatpickr" placeholder="Select expiration date" value="<?php echo htmlspecialchars($formPost['end_date'] ?? ''); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -709,22 +682,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     <div class="col-md-4">
                                         <div class="form-group mb-0">
                                             <label class="font-weight-bold">Initial Campaign Status</label>
+                                            <?php $selStatus = $formPost['status'] ?? 'active'; ?>
                                             <select name="status" class="form-control font-weight-bold text-success">
-                                                <option value="active">ACTIVE (Live on Network)</option>
-                                                <option value="pending">PENDING (Review Needed)</option>
-                                                <option value="paused">PAUSED (Hold Traffic)</option>
+                                                <option value="active" <?php echo ($selStatus === 'active') ? 'selected' : ''; ?>>ACTIVE (Live on Network)</option>
+                                                <option value="pending" <?php echo ($selStatus === 'pending') ? 'selected' : ''; ?>>PENDING (Review Needed)</option>
+                                                <option value="paused" <?php echo ($selStatus === 'paused') ? 'selected' : ''; ?>>PAUSED (Hold Traffic)</option>
                                             </select>
                                         </div>
                                     </div>
                                     <div class="col-md-4">
                                         <div class="custom-control custom-checkbox mt-4">
-                                            <input type="checkbox" name="is_featured" class="custom-control-input" id="is_featured" value="1">
+                                            <input type="checkbox" name="is_featured" class="custom-control-input" id="is_featured" value="1" <?php echo !empty($formPost['is_featured']) ? 'checked' : ''; ?>>
                                             <label class="custom-control-label font-weight-bold text-primary" for="is_featured">Feature on Publisher Catalog Top Banner</label>
                                         </div>
                                     </div>
                                     <div class="col-md-4">
                                         <div class="custom-control custom-checkbox mt-4">
-                                            <input type="checkbox" name="auto_approve" class="custom-control-input" id="auto_approve" value="1" checked>
+                                            <input type="checkbox" name="auto_approve" class="custom-control-input" id="auto_approve" value="1" <?php echo (!isset($formPost['status']) || !empty($formPost['auto_approve'])) ? 'checked' : ''; ?>>
                                             <label class="custom-control-label font-weight-bold text-success" for="auto_approve">Auto-Approve All Publisher Applications</label>
                                         </div>
                                     </div>
@@ -737,7 +711,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         <label class="font-weight-bold">Advertiser Revenue (Network Earns) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text currency-symbol">$</span></div>
-                                            <input type="number" step="0.01" name="revenue" id="rev_input" class="form-control" placeholder="50.00" required oninput="calcMargin()">
+                                            <input type="number" step="0.01" name="revenue" id="rev_input" class="form-control" placeholder="50.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['revenue'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -746,7 +720,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         <label class="font-weight-bold">Affiliate Payout (Publisher Earns) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text currency-symbol">$</span></div>
-                                            <input type="number" step="0.01" name="payout" id="payout_input" class="form-control" placeholder="35.00" required oninput="calcMargin()">
+                                            <input type="number" step="0.01" name="payout" id="payout_input" class="form-control" placeholder="35.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['payout'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -756,21 +730,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Payout Type</label>
-                                        <select name="payout_type" class="form-control">
-                                            <option value="cpa">CPA (Cost Per Action)</option>
-                                            <option value="cpl">CPL (Cost Per Lead)</option>
-                                            <option value="cpi">CPI (Cost Per Install)</option>
-                                            <option value="revshare">Revenue Share (%)</option>
+                                        <?php $selPayType = $formPost['payout_type'] ?? 'cpa'; ?>
+                                        <select name="payout_type" id="payout_type_select" class="form-control">
+                                            <option value="cpa" <?php echo ($selPayType === 'cpa') ? 'selected' : ''; ?>>CPA (Cost Per Action)</option>
+                                            <option value="cpl" <?php echo ($selPayType === 'cpl') ? 'selected' : ''; ?>>CPL (Cost Per Lead)</option>
+                                            <option value="cpi" <?php echo ($selPayType === 'cpi') ? 'selected' : ''; ?>>CPI (Cost Per Install)</option>
+                                            <option value="revshare" <?php echo ($selPayType === 'revshare') ? 'selected' : ''; ?>>Revenue Share (%)</option>
                                         </select>
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="font-weight-bold">Currency</label>
+                                        <?php $selCurr = $formPost['currency'] ?? 'USD'; ?>
                                         <select name="currency" id="currency_select" class="form-control" onchange="updateCurrencySymbols(); calcMargin();">
-                                            <option value="USD">USD ($)</option>
-                                            <option value="INR">INR (₹)</option>
-                                            <option value="EUR">EUR (€)</option>
+                                            <option value="USD" <?php echo ($selCurr === 'USD') ? 'selected' : ''; ?>>USD ($)</option>
+                                            <option value="INR" <?php echo ($selCurr === 'INR') ? 'selected' : ''; ?>>INR (₹)</option>
+                                            <option value="EUR" <?php echo ($selCurr === 'EUR') ? 'selected' : ''; ?>>EUR (€)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -792,7 +768,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                             <div class="form-group mb-4">
                                 <label class="font-weight-bold">Internal Admin Notes</label>
-                                <textarea name="note" class="form-control" rows="2" placeholder="Private notes visible only to admins and account managers..."></textarea>
+                                <textarea name="note" class="form-control" rows="2" placeholder="Private notes visible only to admins and account managers..."><?php echo htmlspecialchars($formPost['note'] ?? ''); ?></textarea>
                             </div>
 
                             <div class="d-flex justify-content-between mt-4">
@@ -897,26 +873,85 @@ function applyPreset(type) {
     }
 }
 
-// Auto navigate to invalid step if user submits with missing fields
-$('#adminCampaignForm').on('submit', function(e) {
-    var form = this;
-    if (!form.checkValidity()) {
-        e.preventDefault();
-        var firstInvalid = $(form).find(':invalid').first();
-        if (firstInvalid.length) {
-            var stepPane = firstInvalid.closest('.tab-pane-step');
-            if (stepPane.length) {
-                var stepId = stepPane.attr('id');
-                var stepNum = parseInt(stepId.replace('step-', '')) || 1;
-                goToStep(stepNum);
-                setTimeout(function() {
-                    firstInvalid.focus();
-                }, 200);
+function showWizardError(message, stepNum, focusSelector) {
+    $('#wizardClientAlertText').text(message);
+    $('#wizardClientAlert').removeClass('d-none');
+    if (stepNum) {
+        goToStep(stepNum);
+    }
+    setTimeout(function() {
+        if (focusSelector) {
+            var $el = $(focusSelector);
+            if ($el.hasClass('select2-hidden-accessible')) {
+                $el.select2('open');
+            } else {
+                $el.focus();
             }
         }
-        form.reportValidity();
+    }, 200);
+}
+
+function hideWizardError() {
+    $('#wizardClientAlert').addClass('d-none');
+}
+
+function isValidHttpUrl(str) {
+    return /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test((str || '').trim());
+}
+
+// Validate all wizard steps cleanly before submitting (prevents silent browser blocks on hidden/Select2 required fields)
+$('#adminCampaignForm').on('submit', function(e) {
+    hideWizardError();
+
+    var advId = $('#advertiser_id_select').val();
+    var title = ($('#campaign_title').val() || '').trim();
+    var campaignUrl = ($('#campaign_url').val() || '').trim();
+    var previewUrl = ($('#preview_url').val() || '').trim();
+    var rev = parseFloat($('#rev_input').val());
+    var pay = parseFloat($('#payout_input').val());
+    var payoutType = $('#payout_type_select').val() || 'cpa';
+
+    if (!advId) {
+        e.preventDefault();
+        showWizardError('Please select an Advertiser Account in Step 1.', 1, '#advertiser_id_select');
         return false;
     }
+    if (!title) {
+        e.preventDefault();
+        showWizardError('Please enter a Campaign Title in Step 1.', 1, '#campaign_title');
+        return false;
+    }
+    if (!campaignUrl || !isValidHttpUrl(campaignUrl)) {
+        e.preventDefault();
+        showWizardError('Please enter a valid Campaign Target URL starting with http:// or https:// in Step 2.', 2, '#campaign_url');
+        return false;
+    }
+    if (previewUrl && !isValidHttpUrl(previewUrl)) {
+        e.preventDefault();
+        showWizardError('Invalid Preview Landing Page URL format in Step 2 (must start with http:// or https://).', 2, '#preview_url');
+        return false;
+    }
+    if (isNaN(rev) || rev <= 0 || isNaN(pay) || pay <= 0) {
+        e.preventDefault();
+        showWizardError('Advertiser Revenue and Affiliate Payout must both be greater than zero in Step 4.', 4, (isNaN(rev) || rev <= 0) ? '#rev_input' : '#payout_input');
+        return false;
+    }
+    if (payoutType !== 'revshare' && pay > rev) {
+        e.preventDefault();
+        showWizardError('Affiliate payout cannot exceed advertiser revenue.', 4, '#payout_input');
+        return false;
+    }
+    if (payoutType === 'revshare' && pay > 100) {
+        e.preventDefault();
+        showWizardError('Revenue share percentage cannot exceed 100%.', 4, '#payout_input');
+        return false;
+    }
+    return true;
+});
+
+$(document).ready(function() {
+    updateCurrencySymbols();
+    calcMargin();
 });
 </script>
 </body>

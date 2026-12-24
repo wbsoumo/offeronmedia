@@ -937,13 +937,17 @@ function auto_ensure_schema($pdo)
         }
 
         // 3. Ensure offers columns
-        $offCols = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_COLUMN);
-        if (!in_array('currency', $offCols, true)) {
+        $offColRows = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_ASSOC);
+        $offColMap = [];
+        foreach ($offColRows as $colRow) {
+            $offColMap[$colRow['Field']] = strtolower((string)($colRow['Type'] ?? ''));
+        }
+        if (!isset($offColMap['currency'])) {
             try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `currency` VARCHAR(10) NOT NULL DEFAULT 'USD' AFTER `revenue`"); } catch (Exception $e) {}
         }
-        if (!in_array('visibility', $offCols, true)) {
+        if (!isset($offColMap['visibility'])) {
             try { $pdo->exec("ALTER TABLE `offers` ADD COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public' AFTER `status`"); } catch (Exception $e) {}
-        } else {
+        } elseif (strpos($offColMap['visibility'], 'varchar') !== 0) {
             try { $pdo->exec("ALTER TABLE `offers` MODIFY COLUMN `visibility` VARCHAR(50) NOT NULL DEFAULT 'public'"); } catch (Exception $e) {}
         }
     } catch (Exception $e) {

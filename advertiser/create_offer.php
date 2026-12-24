@@ -67,82 +67,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Invalid Preview URL format.';
     } elseif ($revenue <= 0 || $payout <= 0) {
         $error = 'Revenue and payout amounts must be greater than zero.';
-    } elseif ($payout > $revenue) {
-        $error = 'Affiliate payout ($' . number_format($payout, 2) . ') cannot exceed total revenue ($' . number_format($revenue, 2) . ').';
+    } elseif ($payoutType !== 'revshare' && $payout > $revenue) {
+        $error = 'Affiliate payout (' . ($currency === 'INR' ? '₹' : '$') . number_format($payout, 2) . ') cannot exceed total revenue (' . ($currency === 'INR' ? '₹' : '$') . number_format($revenue, 2) . ').';
+    } elseif ($payoutType === 'revshare' && $payout > 100) {
+        $error = 'Revenue share percentage cannot exceed 100%.';
     } else {
 
         try {
-            $stmt = $pdo->prepare("
-                INSERT INTO offers (
-                    advertiser_id,
-                    offer_name,
-                    offer_description,
-                    objective,
-                    kpi,
-                    allowed_traffic,
-                    offer_url,
-                    preview_url,
-                    campaign_url,
-                    conversion_tracking,
-                    terms_required,
-                    category,
-                    status,
-                    internal_note,
-                    revenue,
-                    payout,
-                    payout_type,
-                    currency,
-                    geo,
-                    country,
-                    device_type,
-                    browser_targeting,
-                    daily_cap,
-                    total_cap,
-                    start_date,
-                    end_date,
-                    visibility,
-                    allowed_countries,
-                    blocked_countries,
-                    postback_token,
-                    created_at,
-                    updated_at
-                ) VALUES (
-                    :advertiser_id,
-                    :offer_name,
-                    :offer_description,
-                    :objective,
-                    :kpi,
-                    :allowed_traffic,
-                    :offer_url,
-                    :preview_url,
-                    :campaign_url,
-                    :conversion_tracking,
-                    :terms_required,
-                    :category,
-                    :status,
-                    :internal_note,
-                    :revenue,
-                    :payout,
-                    :payout_type,
-                    :currency,
-                    :geo,
-                    :country,
-                    :device_type,
-                    :browser_targeting,
-                    :daily_cap,
-                    :total_cap,
-                    :start_date,
-                    :end_date,
-                    :visibility,
-                    :allowed_countries,
-                    :blocked_countries,
-                    :postback_token,
-                    NOW(),
-                    NOW()
-                )
-            ");
+            $existingCols = [];
+            try {
+                $existingCols = $pdo->query("SHOW COLUMNS FROM `offers`")->fetchAll(PDO::FETCH_COLUMN);
+            } catch (Exception $colEx) {}
 
-            $stmt->execute([
+            $insertData = [
                 'advertiser_id'       => $advertiserId,
                 'offer_name'          => $title,
                 'offer_description'   => $description,
@@ -173,7 +110,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'allowed_countries'   => $allowedCountries,
                 'blocked_countries'   => $blockedCountries,
                 'postback_token'      => $postbackToken
-            ]);
+            ];
+
+            if (!empty($existingCols)) {
+                $insertData = array_intersect_key($insertData, array_flip($existingCols));
+            }
+
+            $colsSql = array_keys($insertData);
+            $valsSql = array_map(function ($col) {
+                return ':' . $col;
+            }, $colsSql);
+
+            if (empty($existingCols) || in_array('created_at', $existingCols, true)) {
+                $colsSql[] = 'created_at';
+                $valsSql[] = 'NOW()';
+            }
+            if (empty($existingCols) || in_array('updated_at', $existingCols, true)) {
+                $colsSql[] = 'updated_at';
+                $valsSql[] = 'NOW()';
+            }
+
+            $stmt = $pdo->prepare(
+                "INSERT INTO offers (" . implode(', ', $colsSql) . ") VALUES (" . implode(', ', $valsSql) . ")"
+            );
+            $stmt->execute($insertData);
 
             $offerId = $pdo->lastInsertId();
             $success = "Campaign #{$offerId} submitted successfully! Our compliance team will review and approve it shortly.";
@@ -183,6 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+$formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -538,7 +499,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <!-- Form Wizard Form -->
-                <form method="post" id="advancedCampaignForm">
+                <form method="post" id="advancedCampaignForm" novalidate>
                     <div class="card card-custom p-4">
 
                         <!-- STEP 1: BASIC INFORMATION -->
@@ -561,7 +522,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-8">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Campaign Title <span class="text-danger">*</span></label>
-                                        <input type="text" name="title" id="campaign_title" class="form-control form-control-lg" placeholder="e.g. Premium VPN - Global Subscription Promo" required value="<?php echo htmlspecialchars($_POST['title'] ?? ''); ?>">
+                                        <input type="text" name="title" id="campaign_title" class="form-control form-control-lg" placeholder="e.g. Premium VPN - Global Subscription Promo" required value="<?php echo htmlspecialchars($formPost['title'] ?? ''); ?>">
                                         <div class="form-help-text">Clear titles attract higher-converting affiliates.</div>
                                     </div>
                                 </div>
@@ -596,14 +557,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">KPI Criteria</label>
-                                        <input type="text" name="kpi" id="campaign_kpi" class="form-control" placeholder="e.g. Minimum $20 deposit required" value="<?php echo htmlspecialchars($_POST['kpi'] ?? ''); ?>">
+                                        <input type="text" name="kpi" id="campaign_kpi" class="form-control" placeholder="e.g. Minimum $20 deposit required" value="<?php echo htmlspecialchars($formPost['kpi'] ?? ''); ?>">
                                     </div>
                                 </div>
                             </div>
 
                             <div class="form-group mb-4">
                                 <label class="form-label-enhanced">Campaign Description & Guidelines</label>
-                                <textarea name="description" id="campaign_description" class="form-control" rows="4" placeholder="Provide offer rules, restrictions, and conversion instructions for publishers..."><?php echo htmlspecialchars($_POST['description'] ?? ''); ?></textarea>
+                                <textarea name="description" id="campaign_description" class="form-control" rows="4" placeholder="Provide offer rules, restrictions, and conversion instructions for publishers..."><?php echo htmlspecialchars($formPost['description'] ?? ''); ?></textarea>
                             </div>
 
                             <div class="text-right mt-4">
@@ -620,7 +581,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <label class="form-label-enhanced">Campaign Target URL <span class="text-danger">*</span></label>
                                 <div class="input-group input-group-lg">
                                     <div class="input-group-prepend"><span class="input-group-text"><i class="fas fa-globe"></i></span></div>
-                                    <input type="url" name="campaign_url" id="campaign_url" class="form-control" placeholder="https://yourdomain.com/landing?click_id={click_id}" required value="<?php echo htmlspecialchars($_POST['campaign_url'] ?? ''); ?>">
+                                    <input type="url" name="campaign_url" id="campaign_url" class="form-control" placeholder="https://yourdomain.com/landing?click_id={click_id}" required value="<?php echo htmlspecialchars($formPost['campaign_url'] ?? ''); ?>">
                                 </div>
                                 <div class="mt-2">
                                     <span class="form-help-text d-block mb-1">Click tokens to insert into URL (Offer18 Standard Tokens):</span>
@@ -642,7 +603,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Preview Landing Page URL</label>
-                                        <input type="url" name="preview_url" class="form-control" placeholder="https://yourdomain.com/landing" value="<?php echo htmlspecialchars($_POST['preview_url'] ?? ''); ?>">
+                                        <input type="url" name="preview_url" id="preview_url" class="form-control" placeholder="https://yourdomain.com/landing" value="<?php echo htmlspecialchars($formPost['preview_url'] ?? ''); ?>">
                                         <div class="form-help-text">Direct URL where publishers can preview the landing page without tracking.</div>
                                     </div>
                                 </div>
@@ -661,7 +622,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Campaign Visibility</label>
-                                        <?php $selectedVis = normalize_offer_visibility($_POST['visibility'] ?? 'public'); ?>
+                                        <?php $selectedVis = normalize_offer_visibility($formPost['visibility'] ?? 'public'); ?>
                                         <select name="visibility" class="form-control">
                                             <option value="public" <?php echo ($selectedVis === 'public') ? 'selected' : ''; ?>>Public (Visible & available to all network affiliates)</option>
                                             <option value="need_approval" <?php echo ($selectedVis === 'need_approval') ? 'selected' : ''; ?>>Need for Approval (Visible; affiliates must request & get approved)</option>
@@ -686,14 +647,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Allowed Country Codes</label>
-                                        <input type="text" name="allowed_countries" class="form-control" placeholder="ALL or US, CA, UK, IN" value="<?php echo htmlspecialchars($_POST['allowed_countries'] ?? 'ALL'); ?>">
+                                        <input type="text" name="allowed_countries" class="form-control" placeholder="ALL or US, CA, UK, IN" value="<?php echo htmlspecialchars($formPost['allowed_countries'] ?? 'ALL'); ?>">
                                         <div class="form-help-text">Use comma-separated ISO country codes (or 'ALL' for worldwide).</div>
                                     </div>
                                 </div>
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Blocked Country Codes</label>
-                                        <input type="text" name="blocked_countries" class="form-control" placeholder="e.g. RU, CN, PK" value="<?php echo htmlspecialchars($_POST['blocked_countries'] ?? ''); ?>">
+                                        <input type="text" name="blocked_countries" class="form-control" placeholder="e.g. RU, CN, PK" value="<?php echo htmlspecialchars($formPost['blocked_countries'] ?? ''); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -713,13 +674,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-3">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Daily Conversion Cap</label>
-                                        <input type="number" name="daily_cap" class="form-control" placeholder="0 for Unlimited" min="0" value="<?php echo htmlspecialchars($_POST['daily_cap'] ?? '0'); ?>">
+                                        <input type="number" name="daily_cap" class="form-control" placeholder="0 for Unlimited" min="0" value="<?php echo htmlspecialchars($formPost['daily_cap'] ?? '0'); ?>">
                                     </div>
                                 </div>
                                 <div class="col-md-3">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Total Conversion Cap</label>
-                                        <input type="number" name="total_cap" class="form-control" placeholder="0 for Unlimited" min="0" value="<?php echo htmlspecialchars($_POST['total_cap'] ?? '0'); ?>">
+                                        <input type="number" name="total_cap" class="form-control" placeholder="0 for Unlimited" min="0" value="<?php echo htmlspecialchars($formPost['total_cap'] ?? '0'); ?>">
                                     </div>
                                 </div>
                             </div>
@@ -756,7 +717,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         <label class="form-label-enhanced">Revenue Per Conversion (Advertiser Receives) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                            <input type="number" step="0.01" name="revenue" id="input_revenue" class="form-control" placeholder="50.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($_POST['revenue'] ?? ''); ?>">
+                                            <input type="number" step="0.01" name="revenue" id="input_revenue" class="form-control" placeholder="50.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['revenue'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -765,7 +726,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         <label class="form-label-enhanced">Payout Per Conversion (Affiliate Earns) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                            <input type="number" step="0.01" name="payout" id="input_payout" class="form-control" placeholder="35.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($_POST['payout'] ?? ''); ?>">
+                                            <input type="number" step="0.01" name="payout" id="input_payout" class="form-control" placeholder="35.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['payout'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -775,11 +736,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Payout Model</label>
-                                        <select name="payout_type" class="form-control">
-                                            <option value="cpa">CPA (Cost Per Action)</option>
-                                            <option value="cpl">CPL (Cost Per Lead)</option>
-                                            <option value="cpi">CPI (Cost Per Install)</option>
-                                            <option value="revshare">Revenue Share (%)</option>
+                                        <?php $selPayType = $formPost['payout_type'] ?? 'cpa'; ?>
+                                        <select name="payout_type" id="input_payout_type" class="form-control">
+                                            <option value="cpa" <?php echo ($selPayType === 'cpa') ? 'selected' : ''; ?>>CPA (Cost Per Action)</option>
+                                            <option value="cpl" <?php echo ($selPayType === 'cpl') ? 'selected' : ''; ?>>CPL (Cost Per Lead)</option>
+                                            <option value="cpi" <?php echo ($selPayType === 'cpi') ? 'selected' : ''; ?>>CPI (Cost Per Install)</option>
+                                            <option value="revshare" <?php echo ($selPayType === 'revshare') ? 'selected' : ''; ?>>Revenue Share (%)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -838,9 +800,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <script>
 let currentStep = 1;
 
-function goToStep(step) {
-    if (step > currentStep && !validateCurrentStep()) return;
+function isValidHttpUrl(str) {
+    return /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test((str || '').trim());
+}
 
+function goToStep(step) {
+    if (step > currentStep) {
+        for (let s = currentStep; s < step; s++) {
+            if (!validateStep(s)) {
+                if (s !== currentStep) {
+                    showStepPane(s);
+                }
+                return;
+            }
+        }
+    }
+    showStepPane(step);
+}
+
+function showStepPane(step) {
     $('.wizard-step-item').removeClass('active completed');
     for (let i = 1; i <= 4; i++) {
         if (i < step) {
@@ -856,22 +834,62 @@ function goToStep(step) {
     window.scrollTo({ top: 150, behavior: 'smooth' });
 }
 
-function validateCurrentStep() {
-    if (currentStep === 1) {
+function validateStep(step) {
+    if (step === 1) {
         const title = $('#campaign_title').val().trim();
         if (!title) {
             Swal.fire('Required Field', 'Please enter a Campaign Title to proceed.', 'warning');
             return false;
         }
-    } else if (currentStep === 2) {
+    } else if (step === 2) {
         const url = $('#campaign_url').val().trim();
-        if (!url) {
-            Swal.fire('Required Field', 'Please enter your Campaign Target URL to proceed.', 'warning');
+        const prevUrl = ($('#preview_url').val() || '').trim();
+        if (!url || !isValidHttpUrl(url)) {
+            Swal.fire('Valid URL Required', 'Please enter a valid Campaign Target URL starting with http:// or https://.', 'warning');
+            return false;
+        }
+        if (prevUrl && !isValidHttpUrl(prevUrl)) {
+            Swal.fire('Invalid Preview URL', 'Preview Landing Page URL must start with http:// or https://.', 'warning');
             return false;
         }
     }
     return true;
 }
+
+$('#advancedCampaignForm').on('submit', function(e) {
+    if (!validateStep(1)) {
+        e.preventDefault();
+        showStepPane(1);
+        return false;
+    }
+    if (!validateStep(2)) {
+        e.preventDefault();
+        showStepPane(2);
+        return false;
+    }
+    const rev = parseFloat($('#input_revenue').val());
+    const pay = parseFloat($('#input_payout').val());
+    const pType = $('#input_payout_type').val() || 'cpa';
+    if (isNaN(rev) || rev <= 0 || isNaN(pay) || pay <= 0) {
+        e.preventDefault();
+        showStepPane(4);
+        Swal.fire('Pricing Required', 'Revenue and Payout amounts must both be greater than zero.', 'warning');
+        return false;
+    }
+    if (pType !== 'revshare' && pay > rev) {
+        e.preventDefault();
+        showStepPane(4);
+        Swal.fire('Invalid Payout', 'Affiliate payout cannot exceed advertiser revenue.', 'warning');
+        return false;
+    }
+    if (pType === 'revshare' && pay > 100) {
+        e.preventDefault();
+        showStepPane(4);
+        Swal.fire('Invalid RevShare', 'Revenue share percentage cannot exceed 100%.', 'warning');
+        return false;
+    }
+    return true;
+});
 
 function applyPreset(type) {
     if (type === 'ecom') {
