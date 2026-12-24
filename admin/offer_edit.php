@@ -57,6 +57,7 @@ if (!$offer) {
 // Parse comma-separated fields into arrays
 $allowedTraffic  = !empty($offer['allowed_traffic']) ? explode(',', $offer['allowed_traffic']) : [];
 $browserTargeting = !empty($offer['browser_targeting']) ? explode(',', $offer['browser_targeting']) : [];
+$offerEvents     = get_offer_events($pdo, $offerId, false);
 
 /* ===============================
    GET CATEGORIES & ADVERTISERS
@@ -110,11 +111,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $allowedCountries    = trim($_POST['allowed_countries'] ?? 'ALL');
     $blockedCountries    = trim($_POST['blocked_countries'] ?? '');
     $regenerateToken     = isset($_POST['regenerate_token']) ? 1 : 0;
+    $isEventBased        = !empty($_POST['is_event_based']) ? 1 : 0;
+    $postedEvents        = $isEventBased ? parse_posted_offer_events($_POST) : [];
+
+    if ($isEventBased && !empty($postedEvents)) {
+        $defEv = $postedEvents[0];
+        foreach ($postedEvents as $pev) {
+            if (!empty($pev['is_default'])) {
+                $defEv = $pev;
+                break;
+            }
+        }
+        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
+        if ($payout <= 0) $payout = (float)$defEv['payout'];
+    }
 
     $postbackToken = $offer['postback_token'] ?: bin2hex(random_bytes(16));
     if ($regenerateToken) {
         $postbackToken = bin2hex(random_bytes(16));
     }
+
+    $eventValidationErr = $isEventBased ? validate_offer_events($postedEvents, $payoutType) : null;
 
     if ($advertiserId === 0) {
         $error = 'Please select an advertiser.';
@@ -124,9 +141,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Invalid Campaign Target URL format.';
     } elseif ($previewUrl && !filter_var($previewUrl, FILTER_VALIDATE_URL)) {
         $error = 'Invalid Preview URL format.';
-    } elseif ($revenue <= 0 || $payout <= 0) {
+    } elseif ($eventValidationErr !== null) {
+        $error = $eventValidationErr;
+    } elseif (!$isEventBased && ($revenue <= 0 || $payout <= 0)) {
         $error = 'Revenue and Payout must be greater than 0.';
-    } elseif ($payout > $revenue) {
+    } elseif (!$isEventBased && $payoutType !== 'revshare' && $payout > $revenue) {
         $error = 'Publisher payout cannot be greater than revenue.';
     } else {
 
@@ -163,6 +182,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 allowed_countries = :allowed_countries,
                 blocked_countries = :blocked_countries,
                 postback_token = :postback_token,
+                is_event_based = :is_event_based,
                 updated_at = NOW()
             WHERE offer_id = :offer_id
         ";
@@ -201,10 +221,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'visibility'          => $visibility,
             'allowed_countries'   => $allowedCountries,
             'blocked_countries'   => $blockedCountries,
-            'postback_token'      => $postbackToken
+            'postback_token'      => $postbackToken,
+            'is_event_based'      => $isEventBased
         ];
 
         if ($stmt->execute($params)) {
+            save_offer_events($pdo, $offerId, $isEventBased, $postedEvents);
             $success = "Campaign #{$offerId} updated successfully!";
             if ($regenerateToken) {
                 $success .= " New S2S postback token generated.";
@@ -222,6 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             
             $allowedTraffic  = !empty($offer['allowed_traffic']) ? explode(',', $offer['allowed_traffic']) : [];
             $browserTargeting = !empty($offer['browser_targeting']) ? explode(',', $offer['browser_targeting']) : [];
+            $offerEvents     = get_offer_events($pdo, $offerId, false);
         } else {
             $error = "Failed to update campaign. Please check inputs.";
         }
@@ -586,7 +609,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <span class="section-title"><i class="fas fa-dollar-sign text-primary mr-2"></i>4. Payout, Revenue & Publication Status</span>
                         </div>
 
-                        <div class="row">
+                        <?php
+                            $evBuilderIsEventBased  = ($_SERVER['REQUEST_METHOD'] === 'POST' && $error) ? (!empty($_POST['is_event_based']) ? 1 : 0) : (!empty($offer['is_event_based']) ? 1 : 0);
+                            $evBuilderEvents        = ($_SERVER['REQUEST_METHOD'] === 'POST' && $error && $evBuilderIsEventBased) ? parse_posted_offer_events($_POST) : $offerEvents;
+                            $evBuilderCurrencySym   = ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$';
+                            $evBuilderPostbackToken = $offer['postback_token'] ?? '';
+                            include __DIR__ . '/../app/partials/offer_events_builder.php';
+                        ?>
+
+                        <div class="row" id="standardPricingFields">
                             <div class="col-md-3">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Payment Currency <span class="text-danger">*</span></label>
@@ -599,25 +630,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div class="col-md-3">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Payout Type</label>
-                                    <select name="payout_type" class="form-control">
+                                    <select name="payout_type" id="payout_type_select" class="form-control">
                                         <option value="cpa" <?php echo strtolower($offer['payout_type'] ?? '') === 'cpa' ? 'selected' : ''; ?>>CPA (Cost Per Action)</option>
                                         <option value="cpc" <?php echo strtolower($offer['payout_type'] ?? '') === 'cpc' ? 'selected' : ''; ?>>CPC (Cost Per Click)</option>
                                         <option value="cpl" <?php echo strtolower($offer['payout_type'] ?? '') === 'cpl' ? 'selected' : ''; ?>>CPL (Cost Per Lead)</option>
                                         <option value="cps" <?php echo strtolower($offer['payout_type'] ?? '') === 'cps' ? 'selected' : ''; ?>>CPS (Cost Per Sale)</option>
                                         <option value="cpi" <?php echo strtolower($offer['payout_type'] ?? '') === 'cpi' ? 'selected' : ''; ?>>CPI (Cost Per Install)</option>
+                                        <option value="revshare" <?php echo strtolower($offer['payout_type'] ?? '') === 'revshare' ? 'selected' : ''; ?>>Revenue Share (%)</option>
                                     </select>
                                 </div>
                             </div>
                             <div class="col-md-3">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Advertiser Revenue (<span class="curr-sym"><?php echo ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$'; ?></span>) <span class="text-danger">*</span></label>
-                                    <input type="number" step="0.01" name="revenue" id="rev_input" class="form-control form-control-lg font-weight-bold text-success" required value="<?php echo (float)$offer['revenue']; ?>" oninput="calcMargin()">
+                                    <input type="number" step="0.01" name="revenue" id="rev_input" class="form-control form-control-lg font-weight-bold text-success" value="<?php echo (float)$offer['revenue']; ?>" oninput="calcMargin()">
                                 </div>
                             </div>
                             <div class="col-md-3">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Publisher Payout (<span class="curr-sym"><?php echo ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$'; ?></span>) <span class="text-danger">*</span></label>
-                                    <input type="number" step="0.01" name="payout" id="payout_input" class="form-control form-control-lg font-weight-bold text-indigo" style="color: #4f46e5;" required value="<?php echo (float)$offer['payout']; ?>" oninput="calcMargin()">
+                                    <input type="number" step="0.01" name="payout" id="payout_input" class="form-control form-control-lg font-weight-bold text-indigo" style="color: #4f46e5;" value="<?php echo (float)$offer['payout']; ?>" oninput="calcMargin()">
                                 </div>
                             </div>
                         </div>
@@ -718,8 +750,21 @@ function insertToken(token) {
 
 function updateCurrencySymbols() {
     const sym = $('#currency_select').val() === 'INR' ? '₹' : '$';
-    $('.curr-sym').text(sym);
+    $('.curr-sym, .ev-curr-sym').text(sym);
 }
+
+$('#editCampaignForm').on('submit', function(e) {
+    if (typeof isOfferEventBasedMode === 'function' && isOfferEventBasedMode()) {
+        var pt = $('#payout_type_select').val() || 'cpa';
+        var evErr = validateOfferEventsClient(pt);
+        if (evErr) {
+            e.preventDefault();
+            alert(evErr);
+            return false;
+        }
+    }
+    return true;
+});
 
 function calcMargin() {
     const rev = parseFloat($('#rev_input').val()) || 0;

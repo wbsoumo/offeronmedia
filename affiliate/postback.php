@@ -50,47 +50,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $offerId = (int)($_POST['offer_id'] ?? 0);
         $url = trim($_POST['postback_url'] ?? '');
         $fireStatus = $_POST['fire_status'] ?? 'approved';
+        $eventName = normalize_event_slug($_POST['event_name'] ?? '');
 
         if ($offerId <= 0) {
             $error = "Please select a valid campaign offer.";
         } elseif (!filter_var($url, FILTER_VALIDATE_URL)) {
             $error = "Please enter a valid HTTP/HTTPS postback URL.";
         } else {
-            // Check existing offer postback
-            $chk = $pdo->prepare("SELECT id FROM affiliate_postbacks WHERE affiliate_id = ? AND offer_id = ? LIMIT 1");
-            $chk->execute([$affiliateId, $offerId]);
+            // Check existing offer/event postback
+            $chk = $pdo->prepare("SELECT id FROM affiliate_postbacks WHERE affiliate_id = ? AND offer_id = ? AND COALESCE(event_name, '') = ? LIMIT 1");
+            $chk->execute([$affiliateId, $offerId, $eventName]);
             $exist = $chk->fetch(PDO::FETCH_ASSOC);
 
             if ($exist) {
                 $up = $pdo->prepare("UPDATE affiliate_postbacks SET postback_url = ?, fire_status = ?, status = 'active', updated_at = NOW() WHERE id = ?");
                 $up->execute([$url, $fireStatus, $exist['id']]);
             } else {
-                $ins = $pdo->prepare("INSERT INTO affiliate_postbacks (affiliate_id, offer_id, postback_url, fire_status, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', NOW(), NOW())");
-                $ins->execute([$affiliateId, $offerId, $url, $fireStatus]);
+                $ins = $pdo->prepare("INSERT INTO affiliate_postbacks (affiliate_id, offer_id, event_name, postback_url, fire_status, status, postback_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 'offer', NOW(), NOW())");
+                $ins->execute([$affiliateId, $offerId, $eventName, $url, $fireStatus]);
             }
 
             // Sync with affiliate_offer_postbacks table if exists
             try {
                 $pdo->prepare("
-                    INSERT INTO affiliate_offer_postbacks (affiliate_id, offer_id, postback_url, fire_status, status)
-                    VALUES (?, ?, ?, ?, 'active')
+                    INSERT INTO affiliate_offer_postbacks (affiliate_id, offer_id, event_name, postback_url, fire_status, status)
+                    VALUES (?, ?, ?, ?, ?, 'active')
                     ON DUPLICATE KEY UPDATE postback_url = VALUES(postback_url), fire_status = VALUES(fire_status), status = 'active'
-                ")->execute([$affiliateId, $offerId, $url, $fireStatus]);
+                ")->execute([$affiliateId, $offerId, $eventName, $url, $fireStatus]);
             } catch (Exception $e) {}
 
-            $success = "Offer-specific postback saved successfully!";
+            $success = $eventName !== ''
+                ? "Event-specific postback for '{$eventName}' saved successfully!"
+                : "Offer-specific postback saved successfully!";
         }
     } elseif ($action === 'delete_offer_postback') {
         $pbid = (int)($_POST['postback_id'] ?? 0);
         if ($pbid > 0) {
-            $pRow = $pdo->prepare("SELECT offer_id FROM affiliate_postbacks WHERE id = ? AND affiliate_id = ?");
+            $pRow = $pdo->prepare("SELECT offer_id, COALESCE(event_name, '') AS event_name FROM affiliate_postbacks WHERE id = ? AND affiliate_id = ?");
             $pRow->execute([$pbid, $affiliateId]);
-            $foundOfferId = $pRow->fetchColumn();
+            $foundRow = $pRow->fetch(PDO::FETCH_ASSOC);
 
             $pdo->prepare("DELETE FROM affiliate_postbacks WHERE id = ? AND affiliate_id = ?")->execute([$pbid, $affiliateId]);
-            if ($foundOfferId) {
+            if ($foundRow) {
                 try {
-                    $pdo->prepare("DELETE FROM affiliate_offer_postbacks WHERE affiliate_id = ? AND offer_id = ?")->execute([$affiliateId, $foundOfferId]);
+                    $pdo->prepare("DELETE FROM affiliate_offer_postbacks WHERE affiliate_id = ? AND offer_id = ? AND event_name = ?")
+                        ->execute([$affiliateId, $foundRow['offer_id'], $foundRow['event_name']]);
                 } catch (Exception $e) {}
             }
             $success = "Offer-specific postback removed successfully!";
@@ -99,17 +103,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 /* -------------------------------------------------
-   FETCH APPROVED OFFERS & OFFER-SPECIFIC POSTBACKS
+   FETCH APPROVED & PUBLIC OFFERS + OFFER-SPECIFIC POSTBACKS
 -------------------------------------------------- */
 $appOffersStmt = $pdo->prepare("
-    SELECT o.offer_id, o.offer_name, o.payout, o.currency
+    SELECT o.offer_id, o.offer_name, o.payout, o.currency, o.is_event_based
     FROM offers o
-    INNER JOIN affiliate_offer_approval aoa ON aoa.offer_id = o.offer_id
-    WHERE aoa.affiliate_id = ? AND aoa.status = 'approved' AND o.status = 'active'
+    LEFT JOIN affiliate_offer_approval aoa ON aoa.offer_id = o.offer_id AND aoa.affiliate_id = ?
+    WHERE LOWER(TRIM(o.status)) IN ('active', 'approved', 'live')
+      AND (aoa.status = 'approved' OR LOWER(TRIM(IFNULL(NULLIF(o.visibility,''),'public'))) = 'public')
     ORDER BY o.offer_name ASC
 ");
 $appOffersStmt->execute([$affiliateId]);
 $approvedOffers = $appOffersStmt->fetchAll(PDO::FETCH_ASSOC);
+$offerEventsMap = get_events_for_offers($pdo, array_column($approvedOffers, 'offer_id'), true);
 
 $offerPBsStmt = $pdo->prepare("
     SELECT ap.*, o.offer_name, o.currency
@@ -346,8 +352,10 @@ $offerPostbacks = $offerPBsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         <thead class="thead-light">
                                             <tr>
                                                 <th>Campaign Offer</th>
+                                                <th>Goal / Event</th>
                                                 <th>Postback URL</th>
                                                 <th>Trigger</th>
+                                                <th>Status</th>
                                                 <th class="text-right">Action</th>
                                             </tr>
                                         </thead>
@@ -358,12 +366,24 @@ $offerPostbacks = $offerPBsStmt->fetchAll(PDO::FETCH_ASSOC);
                                                     <strong class="text-primary">#<?php echo $opb['offer_id']; ?> - <?php echo htmlspecialchars($opb['offer_name']); ?></strong>
                                                 </td>
                                                 <td>
+                                                    <?php if (!empty($opb['event_name'])): ?>
+                                                        <span class="badge badge-info"><?php echo htmlspecialchars($opb['event_name']); ?></span>
+                                                    <?php else: ?>
+                                                        <span class="badge badge-light border text-muted">All Events</span>
+                                                    <?php endif; ?>
+                                                </td>
+                                                <td>
                                                     <code class="small d-block text-truncate" style="max-width: 250px;" title="<?php echo htmlspecialchars($opb['postback_url']); ?>">
                                                         <?php echo htmlspecialchars($opb['postback_url']); ?>
                                                     </code>
                                                 </td>
                                                 <td>
                                                     <span class="badge badge-light border"><?php echo ucfirst($opb['fire_status'] ?? 'approved'); ?></span>
+                                                </td>
+                                                <td>
+                                                    <span class="badge badge-<?php echo ($opb['status'] === 'active') ? 'success' : 'secondary'; ?> px-2 py-1">
+                                                        <?php echo ucfirst($opb['status'] ?? 'active'); ?>
+                                                    </span>
                                                 </td>
                                                 <td class="text-right">
                                                     <form method="post" style="display:inline-block;" onsubmit="return confirm('Remove this offer-specific postback override?');">
@@ -392,6 +412,8 @@ $offerPostbacks = $offerPBsStmt->fetchAll(PDO::FETCH_ASSOC);
                             <div class="mb-2"><span class="macro-badge">{click_id}</span> <small class="text-dark font-weight-bold">Unique Click Tracking ID</small></div>
                             <div class="mb-2"><span class="macro-badge">{offer_id}</span> <small class="text-dark font-weight-bold">Campaign Offer ID</small></div>
                             <div class="mb-2"><span class="macro-badge">{payout}</span> <small class="text-dark font-weight-bold">Earned Payout Amount ($)</small></div>
+                            <div class="mb-2"><span class="macro-badge">{event}</span> <small class="text-dark font-weight-bold">Converted Event Token (e.g. ftd, install)</small></div>
+                            <div class="mb-2"><span class="macro-badge">{event_name}</span> <small class="text-dark font-weight-bold">Alias for Converted Event Token</small></div>
                             <div class="mb-2"><span class="macro-badge">{status}</span> <small class="text-dark font-weight-bold">Conversion Status (approved)</small></div>
                             <div class="mb-2"><span class="macro-badge">{sub1}</span> <small class="text-dark font-weight-bold">Custom SubID 1 Parameter (Your Click ID)</small></div>
                             <div class="mb-2"><span class="macro-badge">{sub2}</span> <small class="text-dark font-weight-bold">Custom SubID 2 Parameter</small></div>
@@ -429,15 +451,22 @@ $offerPostbacks = $offerPBsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         <select name="offer_id" id="affOfferSelect" class="form-control select2" required style="width: 100%;">
                                             <option value="">-- Choose Campaign Offer --</option>
                                             <?php foreach ($approvedOffers as $ao): ?>
-                                                <option value="<?php echo $ao['offer_id']; ?>">
-                                                    #<?php echo $ao['offer_id']; ?> - <?php echo htmlspecialchars($ao['offer_name']); ?> (<?php echo ($ao['currency'] ?? 'USD') . ' ' . number_format($ao['payout'], 2); ?>)
+                                                <option value="<?php echo $ao['offer_id']; ?>" data-event-based="<?php echo !empty($ao['is_event_based']) ? '1' : '0'; ?>">
+                                                    #<?php echo $ao['offer_id']; ?> - <?php echo htmlspecialchars($ao['offer_name']); ?> (<?php echo !empty($ao['is_event_based']) ? 'Event-Based' : (($ao['currency'] ?? 'USD') . ' ' . number_format($ao['payout'], 2)); ?>)
                                                 </option>
                                             <?php endforeach; ?>
                                         </select>
                                     </div>
+                                    <div class="form-group mb-3" id="affOfferEventGroup" style="display: none;">
+                                        <label class="font-weight-bold small">Target Goal / Event <span class="text-muted">(Optional)</span></label>
+                                        <select name="event_name" id="affOfferEventSelect" class="form-control">
+                                            <option value="">All Events (Default for Offer)</option>
+                                        </select>
+                                        <small class="text-muted">Choose a specific event to fire a dedicated URL for that goal, or leave as <strong>All Events</strong>.</small>
+                                    </div>
                                     <div class="form-group mb-3">
                                         <label class="font-weight-bold small">Offer S2S Postback URL *</label>
-                                        <input type="url" name="postback_url" class="form-control" placeholder="https://yourtracker.com/postback?click_id={sub1}&payout={payout}" required>
+                                        <input type="url" name="postback_url" class="form-control" placeholder="https://yourtracker.com/postback?click_id={sub1}&payout={payout}&event={event}" required>
                                     </div>
                                     <div class="form-group mb-0">
                                         <label class="font-weight-bold small">Conversion Trigger</label>
@@ -473,6 +502,8 @@ $offerPostbacks = $offerPBsStmt->fetchAll(PDO::FETCH_ASSOC);
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 
 <script>
+var affOfferEventsMap = <?php echo json_encode($offerEventsMap); ?>;
+
 $(document).ready(function() {
     $('#affOfferSelect').select2({
         theme: 'bootstrap4',
@@ -481,8 +512,27 @@ $(document).ready(function() {
         placeholder: '-- Choose Campaign Offer --'
     });
 
+    $('#affOfferSelect').on('change', function() {
+        var offerId = $(this).val();
+        var evs = (offerId && affOfferEventsMap[offerId]) ? affOfferEventsMap[offerId] : [];
+        var $evSelect = $('#affOfferEventSelect');
+        $evSelect.html('<option value="">All Events (Default for Offer)</option>');
+        if (evs.length > 0) {
+            evs.forEach(function(ev) {
+                $evSelect.append($('<option>', {
+                    value: ev.event_name,
+                    text: ev.event_label + ' (' + ev.event_name + ')'
+                }));
+            });
+            $('#affOfferEventGroup').show();
+        } else {
+            $('#affOfferEventGroup').hide();
+        }
+    });
+
     $('[data-target="#addOfferPbModal"]').on('click', function() {
         $('#affOfferSelect').val('').trigger('change');
+        $('#affOfferEventGroup').hide();
     });
 });
 </script>

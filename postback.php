@@ -1,6 +1,6 @@
 <?php
 /**
- * Secure Advertiser Postback + Affiliate Dispatcher
+ * Secure Advertiser Postback + Event-Wise Affiliate Dispatcher
  * Production Safe Version
  */
 
@@ -9,26 +9,41 @@ error_reporting(E_ALL);
 
 define('APP_INIT', true);
 require_once __DIR__ . '/app/config/database.php';
+require_once __DIR__ . '/app/services/EventService.php';
 
 /* =====================================================
    Helper: Safe Log
 ===================================================== */
-function logAdvertiserPostback(PDO $pdo, $raw, $ip, $clickId, $status)
+function logAdvertiserPostback(PDO $pdo, $raw, $ip, $clickId, $status, $eventName = null)
 {
     try {
         $stmt = $pdo->prepare("
             INSERT INTO postback_logs
-            (raw_request, ip_address, click_id, status, created_at)
-            VALUES (:raw, :ip, :click_id, :status, NOW())
+            (raw_request, ip_address, click_id, status, event_name, created_at)
+            VALUES (:raw, :ip, :click_id, :status, :event_name, NOW())
         ");
         $stmt->execute([
-            'raw'      => (string)$raw,
-            'ip'       => (string)$ip,
-            'click_id' => (string)$clickId,
-            'status'   => (string)$status
+            'raw'        => (string)$raw,
+            'ip'         => (string)$ip,
+            'click_id'   => (string)$clickId,
+            'status'     => (string)$status,
+            'event_name' => $eventName !== null && $eventName !== '' ? (string)$eventName : null
         ]);
     } catch (Throwable $e) {
-        // Do not break main flow if logging fails
+        // Fallback if event_name column unavailable
+        try {
+            $stmt = $pdo->prepare("
+                INSERT INTO postback_logs
+                (raw_request, ip_address, click_id, status, created_at)
+                VALUES (:raw, :ip, :click_id, :status, NOW())
+            ");
+            $stmt->execute([
+                'raw'      => (string)$raw,
+                'ip'       => (string)$ip,
+                'click_id' => (string)$clickId,
+                'status'   => (string)$status
+            ]);
+        } catch (Throwable $e2) {}
     }
 }
 
@@ -48,20 +63,36 @@ function fireAffiliatePostback(PDO $pdo, array $data)
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    $stmt = $pdo->prepare("
-        INSERT INTO affiliate_postback_logs
-        (affiliate_id, offer_id, conversion_id, postback_url, http_code, response, created_at)
-        VALUES (?,?,?,?,?,?,NOW())
-    ");
-
-    $stmt->execute([
-        $data['affiliate_id'],
-        $data['offer_id'],
-        $data['conversion_id'],
-        $data['url'],
-        $httpCode,
-        substr((string)$response, 0, 1000)
-    ]);
+    try {
+        $stmt = $pdo->prepare("
+            INSERT INTO affiliate_postback_logs
+            (affiliate_id, offer_id, conversion_id, event_name, postback_url, http_code, response, created_at)
+            VALUES (?,?,?,?,?,?,?,NOW())
+        ");
+        $stmt->execute([
+            $data['affiliate_id'],
+            $data['offer_id'],
+            $data['conversion_id'],
+            $data['event_name'] ?? null,
+            $data['url'],
+            $httpCode,
+            substr((string)$response, 0, 1000)
+        ]);
+    } catch (Throwable $e) {
+        $stmt = $pdo->prepare("
+            INSERT INTO affiliate_postback_logs
+            (affiliate_id, offer_id, conversion_id, postback_url, http_code, response, created_at)
+            VALUES (?,?,?,?,?,?,NOW())
+        ");
+        $stmt->execute([
+            $data['affiliate_id'],
+            $data['offer_id'],
+            $data['conversion_id'],
+            $data['url'],
+            $httpCode,
+            substr((string)$response, 0, 1000)
+        ]);
+    }
 }
 
 /* =====================================================
@@ -71,18 +102,19 @@ function fireAffiliatePostback(PDO $pdo, array $data)
 $rawRequest = $_SERVER['REQUEST_URI'] ?? '';
 $ipAddress  = $_SERVER['REMOTE_ADDR'] ?? '';
 
-$clickId = $_GET['click_id'] ?? '';
-$status  = $_GET['status'] ?? 'approved';
-$amount  = isset($_GET['amount']) ? (float)$_GET['amount'] : null;
-$txid    = $_GET['txid'] ?? null;
-$token   = $_GET['token'] ?? '';
+$clickId  = trim((string)($_GET['click_id'] ?? ''));
+$status   = $_GET['status'] ?? 'approved';
+$amount   = (isset($_GET['amount']) && $_GET['amount'] !== '' && is_numeric($_GET['amount'])) ? (float)$_GET['amount'] : null;
+$txid     = $_GET['txid'] ?? ($_GET['transaction_id'] ?? null);
+$token    = $_GET['token'] ?? '';
+$rawEvent = $_GET['event'] ?? ($_GET['goal'] ?? ($_GET['event_name'] ?? ''));
 
 if ($clickId === '') {
     http_response_code(400);
     exit('MISSING_CLICK_ID');
 }
 
-if (!in_array($status, ['approved','pending','rejected'], true)) {
+if (!in_array($status, ['approved', 'pending', 'rejected'], true)) {
     $status = 'approved';
 }
 
@@ -92,18 +124,6 @@ if (!in_array($status, ['approved','pending','rejected'], true)) {
 $pdo->beginTransaction();
 
 try {
-
-    /* -------------------------------------------------
-       Duplicate Protection (WITH ROW LOCKING)
-    -------------------------------------------------- */
-    $dup = $pdo->prepare("SELECT conversion_id FROM conversions WHERE click_id=? FOR UPDATE");
-    $dup->execute([$clickId]);
-
-    if ($dup->fetch()) {
-        logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'duplicate');
-        $pdo->rollBack();
-        exit('DUPLICATE');
-    }
 
     /* -------------------------------------------------
        Fetch Click + Offer + Advertiser (WITH ROW LOCKING)
@@ -120,7 +140,8 @@ try {
             o.revenue,
             o.postback_token,
             o.status AS offer_status,
-            o.advertiser_id
+            o.advertiser_id,
+            o.is_event_based
         FROM clicks c
         INNER JOIN offers o ON o.offer_id = c.offer_id
         WHERE c.click_id = ?
@@ -183,12 +204,87 @@ try {
     }
 
     /* -------------------------------------------------
-       Determine Payout & Revenue Validation
+       Determine Event Mode, Payout & Revenue
     -------------------------------------------------- */
-    $payout = (float)$click['payout'];
+    $isEventBased = !empty($click['is_event_based']);
+    $eventId      = null;
+    $eventName    = 'default';
+    $revenue      = (float)$click['revenue'];
+    $payout       = (float)$click['payout'];
+
+    if ($isEventBased) {
+        $offerEvents = get_offer_events($pdo, (int)$click['offer_id'], true);
+        $requestedSlug = normalize_event_slug($rawEvent);
+
+        $matchedEvent = null;
+        if ($requestedSlug !== '') {
+            foreach ($offerEvents as $ev) {
+                if ($ev['event_name'] === $requestedSlug) {
+                    $matchedEvent = $ev;
+                    break;
+                }
+            }
+            if (!$matchedEvent) {
+                logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'invalid_event', $requestedSlug);
+                $pdo->rollBack();
+                http_response_code(400);
+                exit('INVALID_EVENT');
+            }
+        } else {
+            // Fallback to default event if configured
+            foreach ($offerEvents as $ev) {
+                if (!empty($ev['is_default'])) {
+                    $matchedEvent = $ev;
+                    break;
+                }
+            }
+            if (!$matchedEvent) {
+                logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'missing_event');
+                $pdo->rollBack();
+                http_response_code(400);
+                exit('MISSING_EVENT');
+            }
+        }
+
+        $eventId   = (int)$matchedEvent['id'];
+        $eventName = $matchedEvent['event_name'];
+        $revenue   = (float)$matchedEvent['revenue'];
+        $payout    = (float)$matchedEvent['payout'];
+
+        // Apply event-wise affiliate payout override if configured
+        $affEventOverrides = get_affiliate_event_payouts($pdo, (int)$click['offer_id'], (int)$click['affiliate_id']);
+        if (isset($affEventOverrides['by_event_id'][$eventId])) {
+            $payout = (float)$affEventOverrides['by_event_id'][$eventId];
+        }
+    } else {
+        // Standard single-conversion campaign: apply standard custom_payout override if configured
+        $ovrStmt = $pdo->prepare("
+            SELECT custom_payout
+            FROM affiliate_offer_approval
+            WHERE affiliate_id = ? AND offer_id = ?
+            LIMIT 1
+        ");
+        $ovrStmt->execute([$click['affiliate_id'], $click['offer_id']]);
+        $ovrVal = $ovrStmt->fetchColumn();
+        if ($ovrVal !== false && $ovrVal !== null && $ovrVal !== '') {
+            $payout = (float)$ovrVal;
+        }
+    }
 
     if ($amount !== null && $amount >= 0 && $amount <= ($payout * 2)) {
         $payout = $amount;
+    }
+
+    /* -------------------------------------------------
+       Event-Aware Duplicate Protection (WITH ROW LOCKING)
+    -------------------------------------------------- */
+    $dup = $pdo->prepare("SELECT conversion_id FROM conversions WHERE click_id = ? AND event_name = ? FOR UPDATE");
+    $dup->execute([$clickId, $eventName]);
+
+    if ($dup->fetch()) {
+        logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'duplicate', $isEventBased ? $eventName : null);
+        $pdo->rollBack();
+        exit('DUPLICATE');
     }
 
     /* -------------------------------------------------
@@ -196,8 +292,8 @@ try {
     -------------------------------------------------- */
     $insert = $pdo->prepare("
         INSERT INTO conversions
-        (click_id, offer_id, affiliate_id, advertiser_id, payout, revenue, status, transaction_id, source, created_at)
-        VALUES (?,?,?,?,?,?,?,?, 'postback', NOW())
+        (click_id, offer_id, affiliate_id, advertiser_id, event_id, event_name, payout, revenue, status, transaction_id, source, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?, 'postback', NOW())
     ");
 
     $insert->execute([
@@ -205,8 +301,10 @@ try {
         $click['offer_id'],
         $click['affiliate_id'],
         $click['advertiser_id'],
+        $eventId,
+        $eventName,
         $payout,
-        $click['revenue'],
+        $revenue,
         $status,
         $txid
     ]);
@@ -225,69 +323,41 @@ try {
     }
 
     /* -------------------------------------------------
-       Affiliate Postback Dispatch (Offer-Specific > Global)
+       Affiliate Postback Dispatch (Event + Offer > Offer > Global + Event > Global)
     -------------------------------------------------- */
-    $postback = null;
-    try {
-        // 1. Check Offer-Specific in affiliate_postbacks
-        $pb = $pdo->prepare("
-            SELECT * FROM affiliate_postbacks
-            WHERE affiliate_id = ? AND offer_id = ? AND status = 'active'
-            LIMIT 1
-        ");
-        $pb->execute([$click['affiliate_id'], $click['offer_id']]);
-        $postback = $pb->fetch(PDO::FETCH_ASSOC);
-
-        // Fallback: check affiliate_offer_postbacks table if not found
-        if (!$postback) {
-            $pb = $pdo->prepare("
-                SELECT * FROM affiliate_offer_postbacks
-                WHERE affiliate_id = ? AND offer_id = ? AND status = 'active'
-                LIMIT 1
-            ");
-            $pb->execute([$click['affiliate_id'], $click['offer_id']]);
-            $postback = $pb->fetch(PDO::FETCH_ASSOC);
-        }
-
-        // 2. If no offer-specific postback configured, fallback to Global Postback
-        if (!$postback) {
-            $pb = $pdo->prepare("
-                SELECT * FROM affiliate_postbacks
-                WHERE affiliate_id = ? AND (offer_id IS NULL OR offer_id = 0) AND status = 'active'
-                LIMIT 1
-            ");
-            $pb->execute([$click['affiliate_id']]);
-            $postback = $pb->fetch(PDO::FETCH_ASSOC);
-        }
-    } catch (Throwable $e) {
-        $postback = null;
-    }
+    $dispatchEvent = $isEventBased ? $eventName : '';
+    $postback = resolve_affiliate_offer_postback($pdo, (int)$click['affiliate_id'], (int)$click['offer_id'], $dispatchEvent);
 
     $fireTrigger = !empty($postback['fire_status']) ? strtolower($postback['fire_status']) : 'approved';
     if ($postback && in_array($fireTrigger, [$status, 'all'], true)) {
 
         $tokens = [
-            '{click_id}'      => $clickId,
-            '{conversion_id}' => $conversionId,
-            '{offer_id}'      => $click['offer_id'],
-            '{affiliate_id}'  => $click['affiliate_id'],
-            '{payout}'        => $payout,
-            '{status}'        => $status,
-            '{sub_aff_id}'    => $click['sub1'] ?? '',
-            '{sub_aff}'       => $click['sub1'] ?? '',
-            '{sub1}'          => $click['sub1'] ?? '',
-            '{sub2}'          => $click['sub2'] ?? '',
-            '{sub3}'          => $click['sub3'] ?? '',
-            '{sub4}'          => $click['sub4'] ?? '',
-            '{sub5}'          => $click['sub5'] ?? '',
-            '{p1}'            => $click['sub1'] ?? '',
-            '{p2}'            => $click['sub2'] ?? '',
-            '{p3}'            => $click['sub3'] ?? '',
-            '{p4}'            => $click['sub4'] ?? '',
-            '{p5}'            => $click['sub5'] ?? '',
-            '{ip}'            => $ipAddress,
-            '{country}'       => $click['country'] ?? '',
-            '{device}'        => $click['device'] ?? ''
+            '{click_id}'       => $clickId,
+            '{conversion_id}'  => $conversionId,
+            '{transaction_id}' => (string)($txid ?? ''),
+            '{txid}'           => (string)($txid ?? ''),
+            '{offer_id}'       => $click['offer_id'],
+            '{affiliate_id}'   => $click['affiliate_id'],
+            '{event}'          => $eventName,
+            '{event_name}'     => $eventName,
+            '{payout}'         => $payout,
+            '{revenue}'        => $revenue,
+            '{status}'         => $status,
+            '{sub_aff_id}'     => $click['sub1'] ?? '',
+            '{sub_aff}'        => $click['sub1'] ?? '',
+            '{sub1}'           => $click['sub1'] ?? '',
+            '{sub2}'           => $click['sub2'] ?? '',
+            '{sub3}'           => $click['sub3'] ?? '',
+            '{sub4}'           => $click['sub4'] ?? '',
+            '{sub5}'           => $click['sub5'] ?? '',
+            '{p1}'             => $click['sub1'] ?? '',
+            '{p2}'             => $click['sub2'] ?? '',
+            '{p3}'             => $click['sub3'] ?? '',
+            '{p4}'             => $click['sub4'] ?? '',
+            '{p5}'             => $click['sub5'] ?? '',
+            '{ip}'             => $ipAddress,
+            '{country}'        => $click['country'] ?? '',
+            '{device}'         => $click['device'] ?? ''
         ];
 
         $finalUrl = str_replace(
@@ -300,6 +370,7 @@ try {
             'affiliate_id'  => $click['affiliate_id'],
             'offer_id'      => $click['offer_id'],
             'conversion_id' => $conversionId,
+            'event_name'    => $isEventBased ? $eventName : null,
             'url'           => $finalUrl
         ]);
     }
@@ -307,7 +378,7 @@ try {
     /* -------------------------------------------------
        Final Log
     -------------------------------------------------- */
-    logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'accepted');
+    logAdvertiserPostback($pdo, $rawRequest, $ipAddress, $clickId, 'accepted', $isEventBased ? $eventName : null);
 
     $pdo->commit();
     exit('OK');
@@ -322,4 +393,3 @@ try {
     echo "<br>LINE: " . $e->getLine();
     exit;
 }
-

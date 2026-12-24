@@ -27,13 +27,17 @@ if (!isset($modalPublishersList)) {
 if (!isset($modalOffersList)) {
     try {
         $modalOffersList = $pdo->query("
-            SELECT offer_id, offer_name, payout, revenue, currency, status 
+            SELECT offer_id, offer_name, payout, revenue, currency, status, is_event_based 
             FROM offers 
             WHERE LOWER(TRIM(status)) != 'archived' 
             ORDER BY offer_name ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
+        $modalOfferEventsMap = function_exists('get_events_for_offers')
+            ? get_events_for_offers($pdo, array_column($modalOffersList, 'offer_id'), false)
+            : [];
     } catch (Exception $e) {
         $modalOffersList = [];
+        $modalOfferEventsMap = [];
     }
 }
 ?>
@@ -84,8 +88,9 @@ if (!isset($modalOffersList)) {
                                         data-name="<?php echo htmlspecialchars($mof['offer_name'], ENT_QUOTES); ?>"
                                         data-payout="<?php echo htmlspecialchars($mof['payout']); ?>"
                                         data-currency="<?php echo htmlspecialchars($curr); ?>"
-                                        data-symbol="<?php echo htmlspecialchars($sym); ?>">
-                                    #<?php echo $mof['offer_id']; ?> - <?php echo htmlspecialchars($mof['offer_name']); ?> (Default: <?php echo $sym . number_format($mof['payout'], 2) . ' ' . $curr; ?>)
+                                        data-symbol="<?php echo htmlspecialchars($sym); ?>"
+                                        data-event-based="<?php echo !empty($mof['is_event_based']) ? '1' : '0'; ?>">
+                                    #<?php echo $mof['offer_id']; ?> - <?php echo htmlspecialchars($mof['offer_name']); ?> <?php echo !empty($mof['is_event_based']) ? '[Event-Based]' : '(Default: ' . $sym . number_format($mof['payout'], 2) . ' ' . $curr . ')'; ?>
                                 </option>
                                 <?php endforeach; ?>
                             </select>
@@ -118,7 +123,7 @@ if (!isset($modalOffersList)) {
 
                     <div class="row">
                         <!-- Custom Publisher Payout -->
-                        <div class="col-md-6 mb-3">
+                        <div class="col-md-6 mb-3" id="modalSinglePayoutGroup">
                             <label class="font-weight-bold text-dark">
                                 Publisher Payout (<span id="modalCurrencyBadge">USD</span>)
                             </label>
@@ -129,6 +134,15 @@ if (!isset($modalOffersList)) {
                                 <input type="number" step="0.01" min="0" id="modalCustomPayout" class="form-control font-weight-bold" placeholder="0.00">
                             </div>
                             <small class="form-text text-muted">Custom payout rate. Defaults to campaign's standard payout.</small>
+                        </div>
+
+                        <!-- Event-Wise Custom Publisher Payouts -->
+                        <div class="col-md-6 mb-3 d-none" id="modalEventPayoutsGroup">
+                            <label class="font-weight-bold text-info">
+                                <i class="fas fa-layer-group mr-1"></i> Event-Wise Payout Overrides (<span id="modalEventCurrencyBadge">USD</span>)
+                            </label>
+                            <div id="modalEventPayoutsInputs" class="p-2 bg-white rounded border"></div>
+                            <small class="form-text text-muted">Leave blank on any event to use default event payout.</small>
                         </div>
 
                         <!-- Publisher Daily Cap & Rule -->
@@ -295,16 +309,39 @@ if (!isset($modalOffersList)) {
             });
         }
 
+        var modalOfferEventsMap = <?php echo json_encode($modalOfferEventsMap ?? []); ?>;
+
         // Handle Offer Selection change
         $('#modalOfferSelect').on('change', function() {
             var selected = $(this).find(':selected');
+            var offerId = $(this).val();
             var payout = selected.data('payout') || '';
             var currency = selected.data('currency') || 'USD';
             var symbol = selected.data('symbol') || (currency === 'INR' ? '₹' : '$');
+            var isEv = String(selected.data('event-based') || '0') === '1';
+            var events = modalOfferEventsMap[offerId] || [];
 
             $('#modalCustomPayout').val(payout);
-            $('#modalCurrencyBadge').text(currency);
+            $('#modalCurrencyBadge, #modalEventCurrencyBadge').text(currency);
             $('#modalCurrencySymbol').text(symbol);
+
+            if (isEv && events.length > 0) {
+                var html = '';
+                events.forEach(function(ev) {
+                    html += '<div class="input-group input-group-sm mb-1">' +
+                        '<div class="input-group-prepend"><span class="input-group-text font-weight-bold" style="min-width: 115px;">' + $('<div>').text(ev.event_label).html() + '</span></div>' +
+                        '<div class="input-group-prepend"><span class="input-group-text">' + symbol + '</span></div>' +
+                        '<input type="number" step="0.01" min="0" class="form-control modal-event-payout-input" data-event-id="' + ev.id + '" placeholder="' + parseFloat(ev.payout).toFixed(2) + '">' +
+                        '</div>';
+                });
+                $('#modalSinglePayoutGroup').addClass('d-none');
+                $('#modalEventPayoutsInputs').html(html);
+                $('#modalEventPayoutsGroup').removeClass('d-none');
+            } else {
+                $('#modalEventPayoutsGroup').addClass('d-none');
+                $('#modalEventPayoutsInputs').html('');
+                $('#modalSinglePayoutGroup').removeClass('d-none');
+            }
         });
 
         // Open Modal Handler for buttons across tables
@@ -372,6 +409,15 @@ if (!isset($modalOffersList)) {
             var originalBtnHtml = btn.html();
             btn.prop('disabled', true).html('<i class="fas fa-spinner fa-spin mr-2"></i> Generating Unique Link...');
 
+            var eventPayouts = {};
+            $('.modal-event-payout-input').each(function() {
+                var evId = $(this).data('event-id');
+                var val = $(this).val();
+                if (evId && val !== '') {
+                    eventPayouts[evId] = val;
+                }
+            });
+
             $.ajax({
                 url: '/admin/ajax_assign_offer.php',
                 type: 'POST',
@@ -381,6 +427,7 @@ if (!isset($modalOffersList)) {
                     offer_id: offerId,
                     publisher_id: publisherId,
                     custom_payout: customPayout,
+                    event_payouts: eventPayouts,
                     daily_cap: dailyCap,
                     cap_type: capType,
                     sub1: sub1,

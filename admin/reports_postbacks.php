@@ -47,6 +47,7 @@ $outStmt = $pdo->prepare("
         apl.affiliate_id,
         apl.offer_id,
         apl.conversion_id,
+        apl.event_name,
         apl.postback_url,
         apl.http_code,
         apl.response,
@@ -84,6 +85,7 @@ try {
 
 $hasId        = in_array('id', $pblCols, true);
 $hasClickId   = in_array('click_id', $pblCols, true);
+$hasEvent     = in_array('event_name', $pblCols, true);
 $hasStatus    = in_array('status', $pblCols, true);
 $hasRaw       = in_array('raw_request', $pblCols, true);
 $hasIp        = in_array('ip_address', $pblCols, true);
@@ -137,6 +139,7 @@ $inWhereSql = !empty($inWhere) ? ('WHERE ' . implode(' AND ', $inWhere)) : '';
 
 $colIdSelect  = $hasId ? "pl.id" : "NULL AS id";
 $colClickId   = $hasClickId ? "pl.click_id" : "NULL AS click_id";
+$colEvent     = $hasEvent ? "pl.event_name" : "'' AS event_name";
 $colStatus    = $hasStatus ? "pl.status" : "'success' AS status";
 $colRaw       = $hasRaw ? "pl.raw_request" : "NULL AS raw_request";
 $colIp        = $hasIp ? "pl.ip_address" : "NULL AS ip_address";
@@ -148,6 +151,7 @@ try {
         SELECT 
             $colIdSelect,
             $colClickId,
+            $colEvent,
             $colStatus,
             $colRaw,
             $colIp,
@@ -359,6 +363,9 @@ $totalIncoming = count($incomingLogs);
                                     </td>
                                     <td>
                                         <strong class="text-primary">#<?php echo $log['offer_id']; ?> - <?php echo htmlspecialchars($log['offer_name'] ?: 'Campaign'); ?></strong>
+                                        <?php if (!empty($log['event_name'])): ?>
+                                            <span class="badge badge-info ml-1"><i class="fas fa-bullseye mr-1"></i><?php echo htmlspecialchars($log['event_name']); ?></span>
+                                        <?php endif; ?>
                                         <?php if ($log['conversion_id']): ?>
                                             <small class="d-block text-muted">Conv ID: #<?php echo $log['conversion_id']; ?></small>
                                         <?php endif; ?>
@@ -427,6 +434,9 @@ $totalIncoming = count($incomingLogs);
                                     </td>
                                     <td>
                                         <strong class="text-primary"><?php echo htmlspecialchars($inLog['offer_name'] ?: 'N/A'); ?></strong>
+                                        <?php if (!empty($inLog['event_name'])): ?>
+                                            <span class="badge badge-info ml-1"><i class="fas fa-bullseye mr-1"></i><?php echo htmlspecialchars($inLog['event_name']); ?></span>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <strong class="text-dark"><?php echo htmlspecialchars($inLog['publisher_name'] ?: 'N/A'); ?></strong>

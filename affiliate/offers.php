@@ -58,12 +58,14 @@ SELECT
     o.offer_description,
     o.payout,
     o.currency,
+    o.is_event_based,
     o.category,
     o.visibility,
     o.status AS offer_status,
     o.created_at,
     o.preview_url,
     a.status AS approval_status,
+    a.custom_payout,
     (
         SELECT COUNT(*)
         FROM clicks c
@@ -91,6 +93,10 @@ ORDER BY o.created_at DESC
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $offers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+$catalogOfferIds = array_column($offers, 'offer_id');
+$offerEventsMap = get_events_for_offers($pdo, $catalogOfferIds, true);
+$affEventPayoutsMap = get_all_affiliate_event_payouts_map($pdo, $affiliateId);
 
 // Totals
 $totalOffers = count($offers);
@@ -390,14 +396,32 @@ $categories = $categoriesStmt->fetchAll(PDO::FETCH_COLUMN);
                                 <tr>
                                     <td>
                                         <strong class="d-block text-dark font-weight-bold">#<?php echo $of['offer_id']; ?> - <?php echo htmlspecialchars($of['offer_name']); ?></strong>
+                                        <?php if (!empty($of['is_event_based'])): ?>
+                                            <span class="badge badge-primary mr-1">Event-Based Goals</span>
+                                        <?php endif; ?>
                                         <small class="text-muted"><?php echo htmlspecialchars(substr($of['offer_description'] ?? '', 0, 50)); ?>...</small>
                                     </td>
                                     <td>
                                         <span class="badge badge-info p-2"><?php echo htmlspecialchars($of['category'] ?: 'General'); ?></span>
                                     </td>
                                     <td>
-                                        <strong class="text-success font-weight-bold" style="font-size: 16px;"><?php echo format_currency($of['payout'], $of['currency'] ?? 'USD'); ?></strong>
-                                        <small class="d-block text-muted"><?php echo $of['currency'] ?: 'USD'; ?></small>
+                                        <?php
+                                            $ofId = (int)$of['offer_id'];
+                                            $ofEvs = $offerEventsMap[$ofId] ?? [];
+                                            $ofOv = $affEventPayoutsMap[$affiliateId . '_' . $ofId] ?? [];
+                                            if (!empty($of['is_event_based'])):
+                                        ?>
+                                            <strong class="text-success font-weight-bold" style="font-size: 14px;"><?php echo htmlspecialchars(format_offer_payout_summary($of, $ofEvs, $ofOv)); ?></strong>
+                                            <small class="d-block text-muted"><?php echo count($ofEvs); ?> Goal(s) • <?php echo htmlspecialchars($of['currency'] ?: 'USD'); ?></small>
+                                        <?php else:
+                                            $effStd = ($of['custom_payout'] !== null && $of['custom_payout'] !== '') ? (float)$of['custom_payout'] : (float)$of['payout'];
+                                        ?>
+                                            <strong class="text-success font-weight-bold" style="font-size: 16px;"><?php echo format_currency($effStd, $of['currency'] ?? 'USD'); ?></strong>
+                                            <small class="d-block text-muted">
+                                                <?php echo htmlspecialchars($of['currency'] ?: 'USD'); ?>
+                                                <?php if ($of['custom_payout'] !== null && $of['custom_payout'] !== ''): ?> • <span class="text-primary font-weight-bold">Custom Rate</span><?php endif; ?>
+                                            </small>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <?php if ($vis === 'private'): ?>

@@ -18,6 +18,8 @@ $stmt = $pdo->prepare("
         o.category,
         o.payout,
         o.currency,
+        o.is_event_based,
+        a.custom_payout,
         o.status,
         COUNT(DISTINCT c.click_id) AS clicks,
         SUM(CASE WHEN cv.status = 'approved' THEN 1 ELSE 0 END) AS conversions
@@ -34,6 +36,10 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$affiliateId, $affiliateId, $affiliateId]);
 $approvedOffers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+$approvedOfferIds = array_column($approvedOffers, 'offer_id');
+$offerEventsMap = get_events_for_offers($pdo, $approvedOfferIds, true);
+$affEventPayoutsMap = get_all_affiliate_event_payouts_map($pdo, $affiliateId);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -172,12 +178,34 @@ $approvedOffers = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 </tr>
                             </thead>
                             <tbody>
-                                <?php foreach ($approvedOffers as $o): ?>
+                                <?php foreach ($approvedOffers as $o): 
+                                    $oCurr = $o['currency'] ?? 'USD';
+                                    $oId = (int)$o['offer_id'];
+                                    $oEvs = $offerEventsMap[$oId] ?? [];
+                                    $oOv = $affEventPayoutsMap[$affiliateId . '_' . $oId] ?? [];
+                                    $isEv = !empty($o['is_event_based']);
+                                    $effStdPayout = ($o['custom_payout'] !== null && $o['custom_payout'] !== '') ? (float)$o['custom_payout'] : (float)$o['payout'];
+                                ?>
                                 <tr>
                                     <td><strong>#<?php echo $o['offer_id']; ?></strong></td>
-                                    <td><strong class="text-dark"><?php echo htmlspecialchars($o['offer_name']); ?></strong></td>
+                                    <td>
+                                        <strong class="text-dark"><?php echo htmlspecialchars($o['offer_name']); ?></strong>
+                                        <?php if ($isEv): ?>
+                                            <span class="badge badge-primary ml-1">Event-Based (<?php echo count($oEvs); ?>)</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td><span class="badge badge-info p-2"><?php echo htmlspecialchars($o['category'] ?: 'General'); ?></span></td>
-                                    <td><strong class="text-success">$<?php echo number_format($o['payout'], 2); ?> <?php echo $o['currency']; ?></strong></td>
+                                    <td>
+                                        <?php if ($isEv): ?>
+                                            <strong class="text-success"><?php echo htmlspecialchars(format_offer_payout_summary($o, $oEvs, $oOv)); ?></strong>
+                                            <small class="d-block text-muted">Event-wise goals</small>
+                                        <?php else: ?>
+                                            <strong class="text-success"><?php echo format_currency($effStdPayout, $oCurr); ?> <?php echo htmlspecialchars($oCurr); ?></strong>
+                                            <?php if ($o['custom_payout'] !== null && $o['custom_payout'] !== ''): ?>
+                                                <small class="d-block text-primary">Custom Rate</small>
+                                            <?php endif; ?>
+                                        <?php endif; ?>
+                                    </td>
                                     <td><strong><?php echo number_format($o['clicks']); ?></strong></td>
                                     <td><strong class="text-success"><?php echo number_format($o['conversions']); ?></strong></td>
                                     <td>

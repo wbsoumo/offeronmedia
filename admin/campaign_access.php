@@ -35,9 +35,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         } else {
             try {
                 // Fetch target offer details for link generation
-                $ofStmt = $pdo->prepare("SELECT offer_id, offer_name, offer_url FROM offers WHERE offer_id = ?");
+                $ofStmt = $pdo->prepare("SELECT offer_id, offer_name, offer_url, is_event_based FROM offers WHERE offer_id = ?");
                 $ofStmt->execute([$offerId]);
                 $targetOffer = $ofStmt->fetch(PDO::FETCH_ASSOC);
+                $eventPayoutsInput = $_POST['event_payouts'] ?? [];
+                $isTargetEventBased = !empty($targetOffer['is_event_based']);
 
                 // Dynamic column inspection for safe schema handling
                 $aoaCols = [];
@@ -136,6 +138,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         $ins->execute($insParams);
                     }
 
+                    if ($isTargetEventBased && is_array($eventPayoutsInput)) {
+                        save_affiliate_event_payouts($pdo, $offerId, $pid, $eventPayoutsInput, (string)$adminName);
+                    }
+
                     // Fetch publisher details for link display
                     $uStmt = $pdo->prepare("SELECT name, email FROM users WHERE user_id = ?");
                     $uStmt->execute([$pid]);
@@ -221,6 +227,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             $stmt = $pdo->prepare("UPDATE affiliate_offer_approval SET " . implode(', ', $updFields) . " WHERE id = :id");
             $stmt->execute($updParams);
+
+            // If event-based offer and event_payouts were submitted, save event-wise overrides
+            if (isset($_POST['event_payouts']) && is_array($_POST['event_payouts'])) {
+                $aoaMeta = $pdo->prepare("
+                    SELECT aoa.affiliate_id, aoa.offer_id, o.is_event_based
+                    FROM affiliate_offer_approval aoa
+                    JOIN offers o ON o.offer_id = aoa.offer_id
+                    WHERE aoa.id = ? LIMIT 1
+                ");
+                $aoaMeta->execute([$approvalId]);
+                $metaRow = $aoaMeta->fetch(PDO::FETCH_ASSOC);
+                if ($metaRow && !empty($metaRow['is_event_based'])) {
+                    save_affiliate_event_payouts($pdo, (int)$metaRow['offer_id'], (int)$metaRow['affiliate_id'], $_POST['event_payouts'], (string)$adminName);
+                }
+            }
+
             $success = 'Offer access permission and cap logic updated successfully!';
         }
     }
@@ -230,7 +252,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
    FETCH AFFILIATES & OFFERS
 ================================ */
 $affiliates = $pdo->query("SELECT user_id, name, email, company FROM users WHERE role_id = 3 AND status = 'active' ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
-$offers = $pdo->query("SELECT offer_id, offer_name, payout, visibility, status FROM offers WHERE LOWER(TRIM(status)) != 'archived' ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$offers = $pdo->query("SELECT offer_id, offer_name, payout, currency, visibility, status, is_event_based FROM offers WHERE LOWER(TRIM(status)) != 'archived' ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$offerEventsMap = get_events_for_offers($pdo, array_column($offers, 'offer_id'), false);
+$affEventOverridesMap = get_all_affiliate_event_payouts_map($pdo);
 
 /* ===============================
    FETCH ALL ACCESS ASSIGNMENTS
@@ -257,6 +281,7 @@ $sql = "
         o.offer_name,
         o.visibility,
         o.currency,
+        o.is_event_based,
         o.payout as original_payout
     FROM affiliate_offer_approval aoa
     INNER JOIN users u ON u.user_id = aoa.affiliate_id
@@ -540,16 +565,37 @@ $pendingOfferCount = count($pendingRequests);
                                             <?php endif; ?>
                                         </td>
                                         <td>
-                                            <span class="badge badge-light border font-weight-bold"><?php echo format_currency($pReq['original_payout'], $pReq['currency'] ?? 'USD'); ?></span>
+                                            <?php
+                                                $pEvents = !empty($pReq['is_event_based']) ? ($offerEventsMap[(int)$pReq['offer_id']] ?? []) : [];
+                                                if (!empty($pEvents)):
+                                            ?>
+                                                <span class="badge badge-info mb-1"><i class="fas fa-layer-group mr-1"></i>Event-Based</span>
+                                                <?php foreach ($pEvents as $pev): ?>
+                                                    <div class="small text-muted"><?php echo htmlspecialchars($pev['event_label']); ?>: <strong><?php echo format_currency($pev['payout'], $pReq['currency'] ?? 'USD'); ?></strong></div>
+                                                <?php endforeach; ?>
+                                            <?php else: ?>
+                                                <span class="badge badge-light border font-weight-bold"><?php echo format_currency($pReq['original_payout'], $pReq['currency'] ?? 'USD'); ?></span>
+                                            <?php endif; ?>
                                         </td>
                                         <form method="post">
                                             <input type="hidden" name="update_access_status" value="1">
                                             <input type="hidden" name="approval_id" value="<?php echo $pReq['id']; ?>">
                                             <td>
-                                                <div class="input-group input-group-sm" style="width: 120px;">
-                                                    <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                                    <input type="number" step="0.01" min="0" name="custom_payout" class="form-control" placeholder="<?php echo number_format($pReq['original_payout'], 2); ?>" value="<?php echo $pReq['custom_payout'] ?? ''; ?>">
-                                                </div>
+                                                <?php if (!empty($pEvents)): ?>
+                                                    <div style="min-width: 190px;">
+                                                        <?php foreach ($pEvents as $pev): ?>
+                                                        <div class="input-group input-group-sm mb-1">
+                                                            <div class="input-group-prepend"><span class="input-group-text text-xs" style="min-width: 82px;"><?php echo htmlspecialchars($pev['event_name']); ?></span></div>
+                                                            <input type="number" step="0.01" min="0" name="event_payouts[<?php echo (int)$pev['id']; ?>]" class="form-control" placeholder="<?php echo number_format($pev['payout'], 2); ?>">
+                                                        </div>
+                                                        <?php endforeach; ?>
+                                                    </div>
+                                                <?php else: ?>
+                                                    <div class="input-group input-group-sm" style="width: 120px;">
+                                                        <div class="input-group-prepend"><span class="input-group-text">$</span></div>
+                                                        <input type="number" step="0.01" min="0" name="custom_payout" class="form-control" placeholder="<?php echo number_format($pReq['original_payout'], 2); ?>" value="<?php echo $pReq['custom_payout'] ?? ''; ?>">
+                                                    </div>
+                                                <?php endif; ?>
                                             </td>
                                             <td>
                                                 <div class="input-group input-group-sm" style="width: 190px;">
@@ -656,21 +702,27 @@ $pendingOfferCount = count($pendingRequests);
                                             $preOfferId = (int)($_GET['offer_id'] ?? 0);
                                             foreach ($offers as $of): 
                                         ?>
-                                        <option value="<?php echo $of['offer_id']; ?>" <?php echo ($preOfferId === (int)$of['offer_id']) ? 'selected' : ''; ?>>
-                                            #<?php echo $of['offer_id']; ?> - <?php echo htmlspecialchars($of['offer_name']); ?> ($<?php echo number_format($of['payout'], 2); ?>)
+                                        <option value="<?php echo $of['offer_id']; ?>" data-event-based="<?php echo !empty($of['is_event_based']) ? '1' : '0'; ?>" data-currency="<?php echo htmlspecialchars($of['currency'] ?? 'USD'); ?>" <?php echo ($preOfferId === (int)$of['offer_id']) ? 'selected' : ''; ?>>
+                                            #<?php echo $of['offer_id']; ?> - <?php echo htmlspecialchars($of['offer_name']); ?> <?php echo !empty($of['is_event_based']) ? '[Event-Based]' : '($' . number_format($of['payout'], 2) . ')'; ?>
                                         </option>
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
 
                                 <div class="row">
-                                    <div class="col-md-6">
+                                    <div class="col-md-6" id="adminSinglePayoutGroup">
                                         <div class="form-group mb-3">
                                             <label class="font-weight-bold">Custom Payout Override</label>
                                             <div class="input-group">
                                                 <div class="input-group-prepend"><span class="input-group-text">$</span></div>
                                                 <input type="number" step="0.01" min="0" name="custom_payout" class="form-control" placeholder="Default Payout">
                                             </div>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-6" id="adminEventPayoutsContainer" style="display:none;">
+                                        <div class="form-group mb-3">
+                                            <label class="font-weight-bold text-info"><i class="fas fa-layer-group mr-1"></i>Event-Wise Payout Overrides</label>
+                                            <div id="adminEventPayoutsInputs" class="p-2 bg-light rounded border"></div>
                                         </div>
                                     </div>
                                     <div class="col-md-6">
@@ -742,7 +794,27 @@ $pendingOfferCount = count($pendingRequests);
                                         <div><span class="badge badge-<?php echo $asVisMeta['badge']; ?>"><i class="fas <?php echo $asVisMeta['icon']; ?> mr-1"></i><?php echo htmlspecialchars($asVisMeta['label']); ?></span></div>
                                     </td>
                                     <td>
-                                        <strong class="text-success"><?php echo format_currency($as['custom_payout'] ?? $as['original_payout'], $as['currency']); ?></strong>
+                                        <?php
+                                            $asEvents = !empty($as['is_event_based']) ? ($offerEventsMap[(int)$as['offer_id']] ?? []) : [];
+                                            $asKey = (int)$as['affiliate_id'] . '_' . (int)$as['offer_id'];
+                                            $asOverrides = $affEventOverridesMap[$asKey] ?? [];
+                                            if (!empty($asEvents)):
+                                        ?>
+                                            <span class="badge badge-info mb-1"><i class="fas fa-layer-group mr-1"></i>Event-Wise</span>
+                                            <?php foreach ($asEvents as $aev):
+                                                $evId = (int)$aev['id'];
+                                                $hasOvr = isset($asOverrides[$evId]);
+                                                $effPay = $hasOvr ? (float)$asOverrides[$evId]['custom_payout'] : (float)$aev['payout'];
+                                            ?>
+                                                <div class="small">
+                                                    <span class="text-muted"><?php echo htmlspecialchars($aev['event_label']); ?>:</span>
+                                                    <strong class="<?php echo $hasOvr ? 'text-primary' : 'text-success'; ?>"><?php echo format_currency($effPay, $as['currency']); ?></strong>
+                                                    <?php if ($hasOvr): ?><span class="badge badge-light border text-primary">Custom</span><?php endif; ?>
+                                                </div>
+                                            <?php endforeach; ?>
+                                        <?php else: ?>
+                                            <strong class="text-success"><?php echo format_currency($as['custom_payout'] ?? $as['original_payout'], $as['currency']); ?></strong>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <?php if (!empty($as['daily_cap']) && (int)$as['daily_cap'] > 0): ?>
@@ -783,6 +855,10 @@ $pendingOfferCount = count($pendingRequests);
                                                     'affiliate_name' => $as['affiliate_name'],
                                                     'offer_id' => (int)$as['offer_id'],
                                                     'offer_name' => $as['offer_name'],
+                                                    'currency' => $as['currency'] ?? 'USD',
+                                                    'is_event_based' => !empty($as['is_event_based']) ? 1 : 0,
+                                                    'events' => $asEvents,
+                                                    'event_overrides' => array_map(function($r) { return (float)$r['custom_payout']; }, $asOverrides),
                                                     'payout' => $as['custom_payout'] ?? $as['original_payout'],
                                                     'daily_cap' => $as['daily_cap'] ?? '',
                                                     'cap_type' => $as['cap_type'] ?? 'conversions',
@@ -857,7 +933,7 @@ $pendingOfferCount = count($pendingRequests);
                         </div>
 
                         <div class="row">
-                            <div class="col-md-6">
+                            <div class="col-md-6" id="editRuleSinglePayoutGroup">
                                 <div class="form-group mb-3">
                                     <label class="font-weight-bold">Custom Payout Override</label>
                                     <div class="input-group">
@@ -866,7 +942,14 @@ $pendingOfferCount = count($pendingRequests);
                                     </div>
                                 </div>
                             </div>
-                            <div class="col-md-6">
+                            <div class="col-md-12" id="editRuleEventPayoutsGroup" style="display:none;">
+                                <div class="form-group mb-3">
+                                    <label class="font-weight-bold text-info"><i class="fas fa-layer-group mr-1"></i>Event-Wise Custom Payout Overrides</label>
+                                    <div id="editRuleEventPayoutsInputs" class="p-2 bg-light rounded border"></div>
+                                    <small class="text-muted">Leave blank on an event to use the campaign's default event payout.</small>
+                                </div>
+                            </div>
+                            <div class="col-md-6" id="editRuleStatusGroup">
                                 <div class="form-group mb-3">
                                     <label class="font-weight-bold">Access Status</label>
                                     <select name="status" id="editRuleStatus" class="custom-select font-weight-bold">
@@ -918,6 +1001,40 @@ function copyLink(elementId) {
     alert("Tracking link copied to clipboard:\n" + copyText.value);
 }
 
+var adminOfferEventsMap = <?php echo json_encode($offerEventsMap); ?>;
+
+function renderEventPayoutInputsHtml(events, overridesMap, currency) {
+    var sym = currency === 'INR' ? '₹' : '$';
+    var html = '';
+    (events || []).forEach(function(ev) {
+        var ovr = (overridesMap && overridesMap[ev.id] !== undefined) ? overridesMap[ev.id] : '';
+        html += '<div class="input-group input-group-sm mb-2">' +
+            '<div class="input-group-prepend"><span class="input-group-text font-weight-bold" style="min-width: 130px;">' + $('<div>').text(ev.event_label + ' (' + ev.event_name + ')').html() + '</span></div>' +
+            '<div class="input-group-prepend"><span class="input-group-text">' + sym + '</span></div>' +
+            '<input type="number" step="0.01" min="0" name="event_payouts[' + ev.id + ']" class="form-control font-weight-bold" placeholder="Default: ' + parseFloat(ev.payout).toFixed(2) + '" value="' + (ovr !== '' ? ovr : '') + '">' +
+            '</div>';
+    });
+    return html;
+}
+
+function syncAdminGrantOfferPayoutFields() {
+    var sel = $('#adminOfferSelect').find(':selected');
+    var offerId = $('#adminOfferSelect').val();
+    var isEv = String(sel.data('event-based') || '0') === '1';
+    var curr = sel.data('currency') || 'USD';
+    var events = adminOfferEventsMap[offerId] || [];
+
+    if (isEv && events.length > 0) {
+        $('#adminSinglePayoutGroup').hide();
+        $('#adminEventPayoutsInputs').html(renderEventPayoutInputsHtml(events, null, curr));
+        $('#adminEventPayoutsContainer').show();
+    } else {
+        $('#adminEventPayoutsContainer').hide();
+        $('#adminEventPayoutsInputs').html('');
+        $('#adminSinglePayoutGroup').show();
+    }
+}
+
 function openEditRuleModal(rule) {
     $('#editRuleApprovalId').val(rule.id);
     $('#editRulePubName').text('#' + rule.affiliate_id + ' - ' + rule.affiliate_name);
@@ -927,6 +1044,18 @@ function openEditRuleModal(rule) {
     $('#editRulePayout').val(rule.payout || '');
     $('#editRuleStatus').val(rule.status || 'approved');
     $('#editRuleNotes').val(rule.notes || '');
+
+    if (rule.is_event_based && rule.events && rule.events.length > 0) {
+        $('#editRuleSinglePayoutGroup').hide();
+        $('#editRuleStatusGroup').removeClass('col-md-6').addClass('col-md-12');
+        $('#editRuleEventPayoutsInputs').html(renderEventPayoutInputsHtml(rule.events, rule.event_overrides || {}, rule.currency || 'USD'));
+        $('#editRuleEventPayoutsGroup').show();
+    } else {
+        $('#editRuleEventPayoutsGroup').hide();
+        $('#editRuleEventPayoutsInputs').html('');
+        $('#editRuleStatusGroup').removeClass('col-md-12').addClass('col-md-6');
+        $('#editRuleSinglePayoutGroup').show();
+    }
     $('#editRuleModal').modal('show');
 }
 
@@ -936,6 +1065,9 @@ $(document).ready(function() {
         width: '100%',
         allowClear: true
     });
+
+    $('#adminOfferSelect').on('change', syncAdminGrantOfferPayoutFields);
+    syncAdminGrantOfferPayoutFields();
 
     // Dynamic Publisher Chips sync
     function updateAdminPublisherChips() {

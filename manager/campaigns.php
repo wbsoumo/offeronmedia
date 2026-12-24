@@ -38,13 +38,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_offer'])) {
             $error = "Please select a campaign offer and at least one publisher to assign.";
         } else {
             // Fetch target offer
-            $ofStmt = $pdo->prepare("SELECT offer_id, offer_name, visibility FROM offers WHERE offer_id = ? LIMIT 1");
+            $ofStmt = $pdo->prepare("SELECT offer_id, offer_name, visibility, is_event_based FROM offers WHERE offer_id = ? LIMIT 1");
             $ofStmt->execute([$offerId]);
             $targetOffer = $ofStmt->fetch(PDO::FETCH_ASSOC);
 
             if (!$targetOffer) {
                 $error = "Campaign offer not found.";
             } else {
+                $isEventOffer = !empty($targetOffer['is_event_based']);
+                $eventPayoutsInput = isset($_POST['event_payouts']) && is_array($_POST['event_payouts']) ? $_POST['event_payouts'] : [];
+                if ($isEventOffer) {
+                    $customPayout = null;
+                }
                 $assignedCount = 0;
                 foreach ($publisherIds as $pubId) {
                     $pubId = (int)$pubId;
@@ -75,6 +80,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_offer'])) {
                         $ins->execute([$pubId, $offerId, $customPayout, $dailyCap, $capType, $notes, $managerName]);
                     }
                     $assignedCount++;
+                    if ($isEventOffer) {
+                        save_affiliate_event_payouts($pdo, $offerId, $pubId, $eventPayoutsInput, $managerName);
+                    }
                 }
 
                 $success = "Successfully granted access to {$assignedCount} publisher(s)! This offer is now live in their offer list.";
@@ -94,7 +102,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_access_status'
     if ($approvalId > 0 && in_array($newStatus, ['approved', 'rejected'], true)) {
         // Validate that this approval record belongs to a publisher assigned to this manager
         $vStmt = $pdo->prepare("
-            SELECT aoa.id, u.name as publisher_name, o.offer_name, o.payout as default_payout 
+            SELECT aoa.id, aoa.affiliate_id, aoa.offer_id, u.name as publisher_name, o.offer_name, o.payout as default_payout, o.is_event_based 
             FROM affiliate_offer_approval aoa
             JOIN users u ON u.user_id = aoa.affiliate_id
             JOIN offers o ON o.offer_id = aoa.offer_id
@@ -105,10 +113,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_access_status'
         $appItem = $vStmt->fetch(PDO::FETCH_ASSOC);
 
         if ($appItem) {
+            $isEventOffer = !empty($appItem['is_event_based']);
             $updSets = ["status = ?", "approved_at = NOW()"];
             $updParams = [$newStatus];
 
-            if ($customPayout !== null) {
+            if ($isEventOffer) {
+                $updSets[] = "custom_payout = NULL";
+            } elseif ($customPayout !== null) {
                 $updSets[] = "custom_payout = ?";
                 $updParams[] = $customPayout;
             }
@@ -122,6 +133,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_access_status'
             $updParams[] = $approvalId;
             $updStmt = $pdo->prepare("UPDATE affiliate_offer_approval SET " . implode(', ', $updSets) . " WHERE id = ?");
             $updStmt->execute($updParams);
+
+            if ($isEventOffer && isset($_POST['event_payouts']) && is_array($_POST['event_payouts'])) {
+                save_affiliate_event_payouts($pdo, (int)$appItem['offer_id'], (int)$appItem['affiliate_id'], $_POST['event_payouts'], $managerName);
+            }
 
             $actionLabel = ($newStatus === 'approved') ? 'Approved' : 'Rejected / Revoked';
             $success = "Access for {$appItem['publisher_name']} on '{$appItem['offer_name']}' successfully {$actionLabel}!";
@@ -149,6 +164,7 @@ $pendingOffersStmt = $pdo->prepare("
         o.offer_name,
         o.payout AS default_payout,
         o.currency,
+        o.is_event_based,
         o.visibility,
         o.daily_cap AS global_daily_cap
     FROM affiliate_offer_approval aoa
@@ -170,6 +186,7 @@ $offersStmt = $pdo->prepare("
         o.payout_type,
         o.payout,
         o.currency,
+        o.is_event_based,
         o.visibility,
         o.status,
         COUNT(DISTINCT c.click_id) AS total_clicks,
@@ -210,6 +227,7 @@ $assignmentsStmt = $pdo->prepare("
         o.offer_name,
         o.payout AS original_payout,
         o.currency,
+        o.is_event_based,
         o.visibility
     FROM affiliate_offer_approval aoa
     INNER JOIN users u ON u.user_id = aoa.affiliate_id
@@ -219,6 +237,14 @@ $assignmentsStmt = $pdo->prepare("
 ");
 $assignmentsStmt->execute([$managerId]);
 $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
+
+$allMgrOfferIds = array_unique(array_merge(
+    array_column($pendingOfferRequests, 'offer_id'),
+    array_column($offers, 'offer_id'),
+    array_column($managerAssignments, 'offer_id')
+));
+$offerEventsMap = get_events_for_offers($pdo, $allMgrOfferIds, false);
+$affEventPayoutsMap = get_all_affiliate_event_payouts_map($pdo);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -334,16 +360,41 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         <small class="d-block text-muted">Applied: <?php echo date('M d, Y h:i A', strtotime($por['created_at'])); ?></small>
                                     </td>
                                     <td>
-                                        <strong class="text-success"><?php echo format_currency($por['default_payout'], $por['currency'] ?? 'USD'); ?></strong>
+                                        <?php
+                                            $porOfferId = (int)$por['offer_id'];
+                                            $porEvs = $offerEventsMap[$porOfferId] ?? [];
+                                            if (!empty($por['is_event_based'])):
+                                        ?>
+                                            <span class="badge badge-primary mb-1">Event-Based (<?php echo count($porEvs); ?>)</span>
+                                            <strong class="d-block text-success"><?php echo htmlspecialchars(format_offer_payout_summary(['payout' => $por['default_payout'], 'currency' => $por['currency'] ?? 'USD', 'is_event_based' => 1], $porEvs)); ?></strong>
+                                        <?php else: ?>
+                                            <strong class="text-success"><?php echo format_currency($por['default_payout'], $por['currency'] ?? 'USD'); ?></strong>
+                                        <?php endif; ?>
                                     </td>
                                     <form method="POST" class="d-inline">
                                         <input type="hidden" name="update_access_status" value="1">
                                         <input type="hidden" name="approval_id" value="<?php echo $por['id']; ?>">
                                         <td>
-                                            <div class="input-group input-group-sm" style="max-width: 140px;">
-                                                <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                                <input type="number" step="0.01" min="0" name="custom_payout" class="form-control font-weight-bold" value="<?php echo htmlspecialchars($por['custom_payout'] ?? $por['default_payout']); ?>">
-                                            </div>
+                                            <?php if (!empty($por['is_event_based'])): ?>
+                                                <?php if (empty($porEvs)): ?>
+                                                    <small class="text-muted">No active events</small>
+                                                <?php else:
+                                                    $porOv = $affEventPayoutsMap[$por['affiliate_id'] . '_' . $porOfferId] ?? [];
+                                                    foreach ($porEvs as $ev):
+                                                        $evId = (int)$ev['id'];
+                                                        $ovVal = isset($porOv[$evId]) && $porOv[$evId]['custom_payout'] !== null ? $porOv[$evId]['custom_payout'] : '';
+                                                ?>
+                                                    <div class="input-group input-group-sm mb-1" style="min-width: 175px;">
+                                                        <div class="input-group-prepend"><span class="input-group-text text-xs" title="<?php echo htmlspecialchars($ev['event_label']); ?>"><?php echo htmlspecialchars($ev['event_name']); ?></span></div>
+                                                        <input type="number" step="0.01" min="0" name="event_payouts[<?php echo $evId; ?>]" class="form-control font-weight-bold" placeholder="<?php echo number_format((float)$ev['payout'], 2); ?>" value="<?php echo htmlspecialchars($ovVal); ?>">
+                                                    </div>
+                                                <?php endforeach; endif; ?>
+                                            <?php else: ?>
+                                                <div class="input-group input-group-sm" style="max-width: 140px;">
+                                                    <div class="input-group-prepend"><span class="input-group-text">$</span></div>
+                                                    <input type="number" step="0.01" min="0" name="custom_payout" class="form-control font-weight-bold" value="<?php echo htmlspecialchars($por['custom_payout'] ?? $por['default_payout']); ?>">
+                                                </div>
+                                            <?php endif; ?>
                                         </td>
                                         <td>
                                             <div class="input-group input-group-sm" style="max-width: 140px;">
@@ -412,8 +463,14 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                         </span>
                                     </td>
                                     <td>
-                                        <strong class="text-success"><?php echo format_currency($o['payout'], $o['currency'] ?? 'USD'); ?></strong>
-                                        <small class="text-muted d-block"><?php echo strtoupper($o['payout_type'] ?: 'CPA'); ?></small>
+                                        <?php $oEvs = $offerEventsMap[(int)$o['offer_id']] ?? []; ?>
+                                        <?php if (!empty($o['is_event_based'])): ?>
+                                            <strong class="text-success"><?php echo htmlspecialchars(format_offer_payout_summary($o, $oEvs)); ?></strong>
+                                            <small class="d-block"><span class="badge badge-primary">Event-Wise (<?php echo count($oEvs); ?>)</span></small>
+                                        <?php else: ?>
+                                            <strong class="text-success"><?php echo format_currency($o['payout'], $o['currency'] ?? 'USD'); ?></strong>
+                                            <small class="text-muted d-block"><?php echo strtoupper($o['payout_type'] ?: 'CPA'); ?></small>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <?php if ($assignedCount > 0): ?>
@@ -443,6 +500,9 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                                     data-offer-id="<?php echo (int)$o['offer_id']; ?>"
                                                     data-offer-name="<?php echo htmlspecialchars($o['offer_name'], ENT_QUOTES); ?>"
                                                     data-visibility="<?php echo htmlspecialchars($o['visibility'] ?? 'public', ENT_QUOTES); ?>"
+                                                    data-payout="<?php echo (float)$o['payout']; ?>"
+                                                    data-event-based="<?php echo !empty($o['is_event_based']) ? '1' : '0'; ?>"
+                                                    data-currency="<?php echo htmlspecialchars($o['currency'] ?? 'USD', ENT_QUOTES); ?>">
                                                     data-payout="<?php echo (float)($o['payout'] ?? 0); ?>"
                                                     onclick="openAssignModal(<?php echo (int)$o['offer_id']; ?>, <?php echo json_encode($o['offer_name']); ?>, <?php echo json_encode($o['visibility'] ?? 'public'); ?>, <?php echo (float)($o['payout'] ?? 0); ?>)">
                                                 <i class="fas fa-user-plus mr-1"></i> Assign
@@ -536,7 +596,30 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                             </div>
                                         </td>
                                         <td>
-                                            <strong class="text-success"><?php echo format_currency($ma['custom_payout'] ?? $ma['original_payout'], $ma['currency'] ?? 'USD'); ?></strong>
+                                            <?php
+                                                $maOfferId = (int)$ma['offer_id'];
+                                                $maEvs = $offerEventsMap[$maOfferId] ?? [];
+                                                $maOv = $affEventPayoutsMap[$ma['affiliate_id'] . '_' . $maOfferId] ?? [];
+                                                if (!empty($ma['is_event_based'])):
+                                            ?>
+                                                <span class="badge badge-primary mb-1">Event-Wise</span>
+                                                <strong class="text-success d-block"><?php echo htmlspecialchars(format_offer_payout_summary(['payout' => $ma['original_payout'], 'currency' => $ma['currency'] ?? 'USD', 'is_event_based' => 1], $maEvs, $maOv)); ?></strong>
+                                                <?php if (!empty($maEvs)): ?>
+                                                    <div class="mt-1">
+                                                    <?php foreach ($maEvs as $ev):
+                                                        $evId = (int)$ev['id'];
+                                                        $hasOv = isset($maOv[$evId]) && $maOv[$evId]['custom_payout'] !== null;
+                                                        $effRate = $hasOv ? (float)$maOv[$evId]['custom_payout'] : (float)$ev['payout'];
+                                                    ?>
+                                                        <span class="badge <?php echo $hasOv ? 'badge-info' : 'badge-light border'; ?> mr-1 mb-1">
+                                                            <?php echo htmlspecialchars($ev['event_name']); ?>: <?php echo format_currency($effRate, $ma['currency'] ?? 'USD'); ?>
+                                                        </span>
+                                                    <?php endforeach; ?>
+                                                    </div>
+                                                <?php endif; ?>
+                                            <?php else: ?>
+                                                <strong class="text-success"><?php echo format_currency($ma['custom_payout'] ?? $ma['original_payout'], $ma['currency'] ?? 'USD'); ?></strong>
+                                            <?php endif; ?>
                                         </td>
                                         <td>
                                             <?php if (!empty($ma['daily_cap'])): ?>
@@ -673,13 +756,19 @@ $managerAssignments = $assignmentsStmt->fetchAll(PDO::FETCH_ASSOC);
                                 <small class="text-muted">The selected publisher(s) will instantly see this campaign in their offer list.</small>
                             </div>
 
-                            <div class="form-group mb-3">
+                            <div class="form-group mb-3" id="modalStandardPayoutGroup">
                                 <label class="font-weight-bold">Custom Payout Override (Optional)</label>
                                 <div class="input-group">
                                     <div class="input-group-prepend"><span class="input-group-text font-weight-bold">$</span></div>
                                     <input type="number" step="0.01" min="0" name="custom_payout" id="modalCustomPayout" class="form-control font-weight-bold" placeholder="Leave empty for default payout">
                                 </div>
                                 <small class="text-muted">Overrides the default offer payout for the selected publishers.</small>
+                            </div>
+
+                            <div class="form-group mb-3" id="modalEventPayoutsGroup" style="display: none;">
+                                <label class="font-weight-bold text-primary"><i class="fas fa-bullseye mr-1"></i> Event-Wise Custom Payout Overrides (Optional)</label>
+                                <div id="modalEventPayoutsContainer"></div>
+                                <small class="text-muted">Leave any event blank to use its default campaign payout for the selected publishers.</small>
                             </div>
 
                             <div class="form-group mb-3">
@@ -736,7 +825,9 @@ $(document).ready(function() {
     });
 });
 
-function openAssignModal(offerId, offerName, visibility, defaultPayout) {
+var managerOfferEventsMap = <?php echo json_encode($offerEventsMap); ?>;
+
+function openAssignModal(offerId, offerName, visibility, defaultPayout, isEventBased, currency) {
     var offerIdElem = document.getElementById('modalOfferId');
     if (offerIdElem) offerIdElem.value = offerId;
 
@@ -746,8 +837,29 @@ function openAssignModal(offerId, offerName, visibility, defaultPayout) {
     var payoutElem = document.getElementById('modalCustomPayout');
     if (payoutElem) {
         var num = parseFloat(defaultPayout) || 0;
-        payoutElem.placeholder = 'Default: $' + num.toFixed(2);
+        payoutElem.placeholder = 'Default: ' + (currency || '$') + ' ' + num.toFixed(2);
         payoutElem.value = '';
+    }
+
+    var evs = managerOfferEventsMap[offerId] || [];
+    if (parseInt(isEventBased, 10) === 1 && evs.length > 0) {
+        $('#modalStandardPayoutGroup').hide();
+        $('#modalEventPayoutsGroup').show();
+        var html = '<div class="table-responsive"><table class="table table-sm table-bordered mb-1 bg-white"><thead><tr><th>Goal</th><th>Token</th><th>Default</th><th>Custom Override</th></tr></thead><tbody>';
+        evs.forEach(function(ev) {
+            html += '<tr>' +
+                '<td class="font-weight-bold">' + $('<div>').text(ev.event_label || ev.event_name).html() + '</td>' +
+                '<td><code>' + $('<div>').text(ev.event_name).html() + '</code></td>' +
+                '<td>' + (currency || 'USD') + ' ' + parseFloat(ev.payout || 0).toFixed(2) + '</td>' +
+                '<td><input type="number" step="0.01" min="0" name="event_payouts[' + parseInt(ev.id, 10) + ']" class="form-control form-control-sm" placeholder="Default: ' + parseFloat(ev.payout || 0).toFixed(2) + '"></td>' +
+                '</tr>';
+        });
+        html += '</tbody></table></div>';
+        $('#modalEventPayoutsContainer').html(html);
+    } else {
+        $('#modalEventPayoutsGroup').hide();
+        $('#modalEventPayoutsContainer').empty();
+        $('#modalStandardPayoutGroup').show();
     }
     
     var badgeContainer = document.getElementById('modalOfferVisibilityBadge');
@@ -838,11 +950,13 @@ $('#btnClearAllPubs').on('click', function() {
 
 $(document).on('click', '.btn-open-assign', function(e) {
     e.preventDefault();
-    var offerId    = $(this).data('offer-id');
-    var offerName  = $(this).data('offer-name');
-    var visibility = $(this).data('visibility');
-    var payout     = $(this).data('payout');
-    openAssignModal(offerId, offerName, visibility, payout);
+    var offerId      = $(this).data('offer-id');
+    var offerName    = $(this).data('offer-name');
+    var visibility   = $(this).data('visibility');
+    var payout       = $(this).data('payout');
+    var isEventBased = $(this).data('event-based') || 0;
+    var currency     = $(this).data('currency') || 'USD';
+    openAssignModal(offerId, offerName, visibility, payout, isEventBased, currency);
 });
 
 var allSelected = false;

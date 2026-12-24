@@ -253,6 +253,7 @@ function auto_ensure_all_schema_tables($pdo)
             'blocked_countries'   => "TEXT DEFAULT NULL",
             'postback_token'      => "VARCHAR(100) DEFAULT NULL",
             'internal_note'       => "TEXT DEFAULT NULL",
+            'is_event_based'      => "TINYINT(1) NOT NULL DEFAULT 0",
             'updated_at'          => "DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
         ];
         foreach ($neededOfferCols as $colName => $colDef) {
@@ -355,11 +356,25 @@ function auto_ensure_all_schema_tables($pdo)
         if (!in_array('created_at', $pblCols, true)) {
             try { $pdo->exec("ALTER TABLE `postback_logs` ADD COLUMN `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP"); } catch (Exception $e) {}
         }
+        if (!in_array('event_name', $pblCols, true)) {
+            try { $pdo->exec("ALTER TABLE `postback_logs` ADD COLUMN `event_name` VARCHAR(100) DEFAULT NULL AFTER `status`"); } catch (Exception $e) {}
+        }
+
+        // 6b. Ensure Columns in `affiliate_postback_logs`
+        try {
+            $aplCols = $pdo->query("SHOW COLUMNS FROM `affiliate_postback_logs`")->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('event_name', $aplCols, true)) {
+                $pdo->exec("ALTER TABLE `affiliate_postback_logs` ADD COLUMN `event_name` VARCHAR(100) DEFAULT NULL AFTER `conversion_id`");
+            }
+        } catch (Exception $e) {}
 
         // 6. Ensure Columns in `affiliate_postbacks`
         $apCols = $pdo->query("SHOW COLUMNS FROM `affiliate_postbacks`")->fetchAll(PDO::FETCH_COLUMN);
         if (!in_array('offer_id', $apCols, true)) {
             try { $pdo->exec("ALTER TABLE `affiliate_postbacks` ADD COLUMN `offer_id` INT DEFAULT NULL AFTER `affiliate_id`"); } catch (Exception $e) {}
+        }
+        if (!in_array('event_name', $apCols, true)) {
+            try { $pdo->exec("ALTER TABLE `affiliate_postbacks` ADD COLUMN `event_name` VARCHAR(100) NOT NULL DEFAULT '' AFTER `offer_id`"); } catch (Exception $e) {}
         }
         if (!in_array('fire_status', $apCols, true)) {
             try { $pdo->exec("ALTER TABLE `affiliate_postbacks` ADD COLUMN `fire_status` VARCHAR(20) DEFAULT 'approved' AFTER `postback_url`"); } catch (Exception $e) {}
@@ -371,22 +386,99 @@ function auto_ensure_all_schema_tables($pdo)
             try { $pdo->exec("ALTER TABLE `affiliate_postbacks` ADD COLUMN `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER `created_at`"); } catch (Exception $e) {}
         }
 
-        // 7. Ensure `affiliate_offer_postbacks` Table
+        // 7. Ensure `affiliate_offer_postbacks` Table (supports event_name)
         try {
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS `affiliate_offer_postbacks` (
                     `id` INT AUTO_INCREMENT PRIMARY KEY,
                     `affiliate_id` INT NOT NULL,
                     `offer_id` INT NOT NULL,
+                    `event_name` VARCHAR(100) NOT NULL DEFAULT '',
                     `postback_url` TEXT NOT NULL,
                     `fire_status` VARCHAR(20) DEFAULT 'approved',
                     `status` VARCHAR(20) DEFAULT 'active',
                     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
                     `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                     INDEX `idx_aff_offer` (`affiliate_id`, `offer_id`),
-                    UNIQUE KEY `uniq_aff_offer_pb` (`affiliate_id`, `offer_id`)
+                    UNIQUE KEY `uniq_aff_offer_evt_pb` (`affiliate_id`, `offer_id`, `event_name`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             ");
+            $aopCols = $pdo->query("SHOW COLUMNS FROM `affiliate_offer_postbacks`")->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('event_name', $aopCols, true)) {
+                $pdo->exec("ALTER TABLE `affiliate_offer_postbacks` ADD COLUMN `event_name` VARCHAR(100) NOT NULL DEFAULT '' AFTER `offer_id`");
+                try { $pdo->exec("ALTER TABLE `affiliate_offer_postbacks` DROP INDEX `uniq_aff_offer_pb`"); } catch (Exception $idxEx) {}
+                try { $pdo->exec("ALTER TABLE `affiliate_offer_postbacks` ADD UNIQUE KEY `uniq_aff_offer_evt_pb` (`affiliate_id`, `offer_id`, `event_name`)"); } catch (Exception $idxEx2) {}
+            }
+        } catch (Exception $e) {}
+
+        // 8. Ensure Event-Based Tables (`offer_events`, `affiliate_event_payouts`) and `conversions` event columns
+        try {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS `offer_events` (
+                    `id` INT AUTO_INCREMENT PRIMARY KEY,
+                    `offer_id` INT NOT NULL,
+                    `event_name` VARCHAR(100) NOT NULL,
+                    `event_label` VARCHAR(150) NOT NULL,
+                    `revenue` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+                    `payout` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+                    `is_default` TINYINT(1) NOT NULL DEFAULT 0,
+                    `status` VARCHAR(20) NOT NULL DEFAULT 'active',
+                    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    UNIQUE KEY `uniq_offer_event` (`offer_id`, `event_name`),
+                    INDEX `idx_offer` (`offer_id`),
+                    INDEX `idx_status` (`status`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            ");
+        } catch (Exception $e) {}
+
+        try {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS `affiliate_event_payouts` (
+                    `id` INT AUTO_INCREMENT PRIMARY KEY,
+                    `affiliate_id` INT NOT NULL,
+                    `offer_id` INT NOT NULL,
+                    `event_id` INT NOT NULL,
+                    `event_name` VARCHAR(100) NOT NULL,
+                    `custom_payout` DECIMAL(10,2) NOT NULL,
+                    `updated_by` VARCHAR(100) DEFAULT NULL,
+                    `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    UNIQUE KEY `uniq_aff_offer_event` (`affiliate_id`, `offer_id`, `event_id`),
+                    INDEX `idx_aff_offer` (`affiliate_id`, `offer_id`),
+                    INDEX `idx_event` (`event_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            ");
+        } catch (Exception $e) {}
+
+        try {
+            $convCols = $pdo->query("SHOW COLUMNS FROM `conversions`")->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('event_id', $convCols, true)) {
+                $pdo->exec("ALTER TABLE `conversions` ADD COLUMN `event_id` INT DEFAULT NULL AFTER `advertiser_id`");
+            }
+            if (!in_array('event_name', $convCols, true)) {
+                $pdo->exec("ALTER TABLE `conversions` ADD COLUMN `event_name` VARCHAR(100) NOT NULL DEFAULT 'default' AFTER `event_id`");
+                try { $pdo->exec("ALTER TABLE `conversions` ADD INDEX `idx_click_event` (`click_id`, `event_name`)"); } catch (Exception $idxEx) {}
+            }
+            // If legacy DB has a single-column UNIQUE index on click_id, replace with (click_id, event_name)
+            $allConvIdx = $pdo->query("SHOW INDEX FROM `conversions`")->fetchAll(PDO::FETCH_ASSOC);
+            $colsByKey = [];
+            $uniqueKeys = [];
+            foreach ($allConvIdx as $ci) {
+                $kn = $ci['Key_name'] ?? '';
+                $colsByKey[$kn][] = $ci['Column_name'] ?? '';
+                if ((int)($ci['Non_unique'] ?? 1) === 0 && $kn !== 'PRIMARY') {
+                    $uniqueKeys[$kn] = true;
+                }
+            }
+            foreach (array_keys($uniqueKeys) as $keyName) {
+                if (count($colsByKey[$keyName] ?? []) === 1 && ($colsByKey[$keyName][0] ?? '') === 'click_id') {
+                    try {
+                        $pdo->exec("ALTER TABLE `conversions` DROP INDEX `{$keyName}`");
+                        $pdo->exec("ALTER TABLE `conversions` ADD UNIQUE KEY `uniq_click_event` (`click_id`, `event_name`)");
+                    } catch (Exception $idxEx) {}
+                }
+            }
         } catch (Exception $e) {}
 
         // 6. Ensure Columns in `account_managers`

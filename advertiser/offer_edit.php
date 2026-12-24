@@ -51,6 +51,7 @@ if (!$offer) {
 // Parse comma-separated fields into arrays
 $allowedTraffic = !empty($offer['allowed_traffic']) ? explode(',', $offer['allowed_traffic']) : [];
 $browserTargeting = !empty($offer['browser_targeting']) ? explode(',', $offer['browser_targeting']) : [];
+$offerEvents = get_offer_events($pdo, $offerId, false);
 
 /* ===============================
    GET CATEGORIES FOR DROPDOWN
@@ -90,15 +91,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $visibility         = normalize_offer_visibility($_POST['visibility'] ?? 'public');
     $allowedCountries   = trim($_POST['allowed_countries'] ?? '');
     $blockedCountries   = trim($_POST['blocked_countries'] ?? '');
+    $isEventBased       = !empty($_POST['is_event_based']) ? 1 : 0;
+    $postedEvents       = $isEventBased ? parse_posted_offer_events($_POST) : [];
+
+    if ($isEventBased && !empty($postedEvents)) {
+        $defEv = $postedEvents[0];
+        foreach ($postedEvents as $pev) {
+            if (!empty($pev['is_default'])) {
+                $defEv = $pev;
+                break;
+            }
+        }
+        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
+        if ($payout <= 0) $payout = (float)$defEv['payout'];
+    }
 
     /* BASIC VALIDATION */
+    $eventValidationErr = $isEventBased ? validate_offer_events($postedEvents, $payoutType) : null;
     if ($title === '' || $campaignUrl === '') {
         $error = 'Campaign Name and Campaign URL are required.';
     } elseif (!filter_var($campaignUrl, FILTER_VALIDATE_URL)) {
         $error = 'Invalid Campaign URL format.';
     } elseif ($previewUrl && !filter_var($previewUrl, FILTER_VALIDATE_URL)) {
         $error = 'Invalid Preview URL format.';
-    } elseif ($payout > $revenue) {
+    } elseif ($eventValidationErr !== null) {
+        $error = $eventValidationErr;
+    } elseif (!$isEventBased && ($revenue <= 0 || $payout <= 0)) {
+        $error = 'Revenue and Payout must be greater than 0.';
+    } elseif (!$isEventBased && $payoutType !== 'revshare' && $payout > $revenue) {
         $error = 'Payout cannot be greater than revenue.';
     } else {
 
@@ -131,6 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 visibility = :visibility,
                 allowed_countries = :allowed_countries,
                 blocked_countries = :blocked_countries,
+                is_event_based = :is_event_based,
                 updated_at = NOW()
             WHERE offer_id = :offer_id AND advertiser_id = :advertiser_id
         ");
@@ -164,10 +185,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'end_date'            => $endDate,
             'visibility'          => $visibility,
             'allowed_countries'   => $allowedCountries,
-            'blocked_countries'   => $blockedCountries
+            'blocked_countries'   => $blockedCountries,
+            'is_event_based'      => $isEventBased
         ]);
 
         if ($result) {
+            save_offer_events($pdo, $offerId, $isEventBased, $postedEvents);
             $success = "Campaign updated successfully!";
             
             // Refresh offer data
@@ -180,6 +203,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Re-parse arrays
             $allowedTraffic = !empty($offer['allowed_traffic']) ? explode(',', $offer['allowed_traffic']) : [];
             $browserTargeting = !empty($offer['browser_targeting']) ? explode(',', $offer['browser_targeting']) : [];
+            $offerEvents = get_offer_events($pdo, $offerId, false);
         } else {
             $error = "Failed to update campaign. Please try again.";
         }
@@ -1090,15 +1114,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <div class="form-section-title">
                                     <i class="fas fa-dollar-sign"></i> Pricing & Revenue
                                 </div>
+
+                                <?php
+                                    $evBuilderIsEventBased  = ($_SERVER['REQUEST_METHOD'] === 'POST' && $error) ? (!empty($_POST['is_event_based']) ? 1 : 0) : (!empty($offer['is_event_based']) ? 1 : 0);
+                                    $evBuilderEvents        = ($_SERVER['REQUEST_METHOD'] === 'POST' && $error && $evBuilderIsEventBased) ? parse_posted_offer_events($_POST) : $offerEvents;
+                                    $evBuilderCurrencySym   = ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$';
+                                    $evBuilderPostbackToken = $offer['postback_token'] ?? '';
+                                    include __DIR__ . '/../app/partials/offer_events_builder.php';
+                                ?>
                                 
-                                <div class="form-row">
+                                <div class="form-row" id="standardPricingFields">
                                     <div class="form-group-enhanced currency-input">
                                         <label class="required">Revenue (You Earn)</label>
                                         <div class="input-group">
                                             <div class="input-group-prepend">
                                                 <span class="input-group-text">$</span>
                                             </div>
-                                            <input type="number" step="0.01" name="revenue" class="form-control" required 
+                                            <input type="number" step="0.01" name="revenue" class="form-control" 
                                                    placeholder="50.00" oninput="calculateMargin()"
                                                    value="<?php echo htmlspecialchars($offer['revenue']); ?>">
                                         </div>
@@ -1110,7 +1142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             <div class="input-group-prepend">
                                                 <span class="input-group-text">$</span>
                                             </div>
-                                            <input type="number" step="0.01" name="payout" class="form-control" required 
+                                            <input type="number" step="0.01" name="payout" class="form-control" 
                                                    placeholder="35.00" oninput="calculateMargin()"
                                                    value="<?php echo htmlspecialchars($offer['payout']); ?>">
                                         </div>
@@ -1310,24 +1342,34 @@ $(document).ready(function() {
             return;
         }
         
-        if (revenue <= 0 || payout <= 0) {
-            e.preventDefault();
-            Swal.fire({
-                title: 'Validation Error',
-                text: 'Revenue and payout must be greater than 0',
-                icon: 'error'
-            });
-            return;
-        }
-        
-        if (payout > revenue) {
-            e.preventDefault();
-            Swal.fire({
-                title: 'Validation Error',
-                text: 'Payout cannot be greater than revenue',
-                icon: 'error'
-            });
-            return;
+        if (typeof isOfferEventBasedMode === 'function' && isOfferEventBasedMode()) {
+            const pt = $('select[name="payout_type"]').val() || 'cpa';
+            const evErr = validateOfferEventsClient(pt);
+            if (evErr) {
+                e.preventDefault();
+                Swal.fire({ title: 'Validation Error', text: evErr, icon: 'error' });
+                return;
+            }
+        } else {
+            if (revenue <= 0 || payout <= 0) {
+                e.preventDefault();
+                Swal.fire({
+                    title: 'Validation Error',
+                    text: 'Revenue and payout must be greater than 0',
+                    icon: 'error'
+                });
+                return;
+            }
+            
+            if ($('select[name="payout_type"]').val() !== 'revshare' && payout > revenue) {
+                e.preventDefault();
+                Swal.fire({
+                    title: 'Validation Error',
+                    text: 'Payout cannot be greater than revenue',
+                    icon: 'error'
+                });
+                return;
+            }
         }
         
         // Show loading

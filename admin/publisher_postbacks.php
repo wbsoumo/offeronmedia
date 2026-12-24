@@ -96,46 +96,50 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $postbackUrl = trim($_POST['postback_url'] ?? '');
         $status = $_POST['status'] ?? 'active';
         $fireStatus = $_POST['fire_status'] ?? 'approved';
+        $eventName = normalize_event_slug($_POST['event_name'] ?? '');
 
         if (!$affiliateId || !$offerId || empty($postbackUrl)) {
             $error = 'Publisher, Offer, and Postback URL are all required';
         } elseif (!filter_var($postbackUrl, FILTER_VALIDATE_URL)) {
             $error = 'Please enter a valid HTTP/HTTPS Postback URL';
         } else {
-            $checkStmt = $pdo->prepare("SELECT id FROM affiliate_postbacks WHERE affiliate_id = ? AND offer_id = ? LIMIT 1");
-            $checkStmt->execute([$affiliateId, $offerId]);
+            $checkStmt = $pdo->prepare("SELECT id FROM affiliate_postbacks WHERE affiliate_id = ? AND offer_id = ? AND COALESCE(event_name, '') = ? LIMIT 1");
+            $checkStmt->execute([$affiliateId, $offerId, $eventName]);
             $existing = $checkStmt->fetch(PDO::FETCH_ASSOC);
 
             if ($existing) {
                 $up = $pdo->prepare("UPDATE affiliate_postbacks SET postback_url = ?, fire_status = ?, status = ?, updated_at = NOW() WHERE id = ?");
                 $up->execute([$postbackUrl, $fireStatus, $status, $existing['id']]);
             } else {
-                $ins = $pdo->prepare("INSERT INTO affiliate_postbacks (affiliate_id, offer_id, postback_url, fire_status, status, postback_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'offer', NOW(), NOW())");
-                $ins->execute([$affiliateId, $offerId, $postbackUrl, $fireStatus, $status]);
+                $ins = $pdo->prepare("INSERT INTO affiliate_postbacks (affiliate_id, offer_id, event_name, postback_url, fire_status, status, postback_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'offer', NOW(), NOW())");
+                $ins->execute([$affiliateId, $offerId, $eventName, $postbackUrl, $fireStatus, $status]);
             }
 
             // Sync with affiliate_offer_postbacks
             try {
                 $pdo->prepare("
-                    INSERT INTO affiliate_offer_postbacks (affiliate_id, offer_id, postback_url, fire_status, status)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO affiliate_offer_postbacks (affiliate_id, offer_id, event_name, postback_url, fire_status, status)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON DUPLICATE KEY UPDATE postback_url = VALUES(postback_url), fire_status = VALUES(fire_status), status = VALUES(status)
-                ")->execute([$affiliateId, $offerId, $postbackUrl, $fireStatus, $status]);
+                ")->execute([$affiliateId, $offerId, $eventName, $postbackUrl, $fireStatus, $status]);
             } catch (Exception $e) {}
 
-            $success = 'Offer-specific postback override saved successfully!';
+            $success = $eventName !== ''
+                ? "Event-specific postback override for '{$eventName}' saved successfully!"
+                : 'Offer-specific postback override saved successfully!';
         }
     } elseif (isset($_POST['delete_offer_postback'])) {
         $pbid = (int)($_POST['postback_id'] ?? 0);
         if ($pbid > 0) {
-            $pRow = $pdo->prepare("SELECT affiliate_id, offer_id FROM affiliate_postbacks WHERE id = ?");
+            $pRow = $pdo->prepare("SELECT affiliate_id, offer_id, COALESCE(event_name, '') AS event_name FROM affiliate_postbacks WHERE id = ?");
             $pRow->execute([$pbid]);
             $row = $pRow->fetch(PDO::FETCH_ASSOC);
 
             $pdo->prepare("DELETE FROM affiliate_postbacks WHERE id = ?")->execute([$pbid]);
             if ($row) {
                 try {
-                    $pdo->prepare("DELETE FROM affiliate_offer_postbacks WHERE affiliate_id = ? AND offer_id = ?")->execute([$row['affiliate_id'], $row['offer_id']]);
+                    $pdo->prepare("DELETE FROM affiliate_offer_postbacks WHERE affiliate_id = ? AND offer_id = ? AND event_name = ?")
+                        ->execute([$row['affiliate_id'], $row['offer_id'], $row['event_name']]);
                 } catch (Exception $e) {}
             }
             $success = 'Offer-specific postback override deleted successfully!';
@@ -177,7 +181,8 @@ $configuredPostbacks = $pdo->query("
 ")->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch all active offers for offer-specific postbacks
-$allOffers = $pdo->query("SELECT offer_id, offer_name, currency, payout FROM offers WHERE status = 'active' ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$allOffers = $pdo->query("SELECT offer_id, offer_name, currency, payout, is_event_based FROM offers WHERE LOWER(TRIM(status)) IN ('active', 'approved', 'live') ORDER BY offer_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$allOfferEventsMap = get_events_for_offers($pdo, array_column($allOffers, 'offer_id'), true);
 
 // Fetch all offer-specific postbacks
 $allOfferPostbacks = $pdo->query("
@@ -529,6 +534,7 @@ $stats = [
                                         <tr>
                                             <th>Publisher</th>
                                             <th>Campaign Offer</th>
+                                            <th>Goal / Event</th>
                                             <th>Offer Postback URL</th>
                                             <th>Trigger</th>
                                             <th>Status</th>
@@ -538,7 +544,7 @@ $stats = [
                                     <tbody>
                                         <?php if (empty($allOfferPostbacks)): ?>
                                         <tr>
-                                            <td colspan="6" class="text-center py-4 text-muted">
+                                            <td colspan="7" class="text-center py-4 text-muted">
                                                 No offer-specific postback overrides configured.
                                             </td>
                                         </tr>
@@ -551,6 +557,13 @@ $stats = [
                                                 </td>
                                                 <td>
                                                     <strong class="text-primary">#<?php echo $opb['offer_id']; ?> - <?php echo htmlspecialchars($opb['offer_name']); ?></strong>
+                                                </td>
+                                                <td>
+                                                    <?php if (!empty($opb['event_name'])): ?>
+                                                        <span class="badge badge-info"><?php echo htmlspecialchars($opb['event_name']); ?></span>
+                                                    <?php else: ?>
+                                                        <span class="badge badge-light border text-muted">All Events</span>
+                                                    <?php endif; ?>
                                                 </td>
                                                 <td>
                                                     <div class="d-flex align-items-center">
@@ -683,15 +696,22 @@ $stats = [
                                         <select name="offer_id" id="adminOfferSelect" class="form-control select2" required style="width: 100%;">
                                             <option value="">-- Choose Campaign Offer --</option>
                                             <?php foreach ($allOffers as $ao): ?>
-                                                <option value="<?php echo $ao['offer_id']; ?>">
-                                                    #<?php echo $ao['offer_id']; ?> - <?php echo htmlspecialchars($ao['offer_name']); ?> (<?php echo ($ao['currency'] ?? 'USD') . ' ' . number_format($ao['payout'], 2); ?>)
+                                                <option value="<?php echo $ao['offer_id']; ?>" data-event-based="<?php echo !empty($ao['is_event_based']) ? '1' : '0'; ?>">
+                                                    #<?php echo $ao['offer_id']; ?> - <?php echo htmlspecialchars($ao['offer_name']); ?> (<?php echo !empty($ao['is_event_based']) ? 'Event-Based' : (($ao['currency'] ?? 'USD') . ' ' . number_format($ao['payout'], 2)); ?>)
                                                 </option>
                                             <?php endforeach; ?>
                                         </select>
                                     </div>
+                                    <div class="form-group mb-3" id="adminOfferEventGroup" style="display: none;">
+                                        <label class="font-weight-bold small">Target Goal / Event <span class="text-muted">(Optional)</span></label>
+                                        <select name="event_name" id="adminOfferEventSelect" class="form-control">
+                                            <option value="">All Events (Default for Offer)</option>
+                                        </select>
+                                        <small class="text-muted">Select an event token to override postbacks for that specific event only.</small>
+                                    </div>
                                     <div class="form-group mb-3">
                                         <label class="font-weight-bold small">Offer-Specific Postback URL *</label>
-                                        <input type="url" name="postback_url" class="form-control" placeholder="https://tracker.com/postback?cid={sub1}&payout={payout}" required>
+                                        <input type="url" name="postback_url" class="form-control" placeholder="https://tracker.com/postback?cid={sub1}&payout={payout}&event={event}" required>
                                     </div>
                                     <div class="form-row">
                                         <div class="col-md-6 mb-3">
@@ -776,6 +796,25 @@ $(document).ready(function() {
         placeholder: '-- Choose Campaign Offer --'
     });
 
+    var adminOfferEventsMap = <?php echo json_encode($allOfferEventsMap); ?>;
+    $('#adminOfferSelect').on('change', function() {
+        var offerId = $(this).val();
+        var evs = (offerId && adminOfferEventsMap[offerId]) ? adminOfferEventsMap[offerId] : [];
+        var $evSelect = $('#adminOfferEventSelect');
+        $evSelect.html('<option value="">All Events (Default for Offer)</option>');
+        if (evs.length > 0) {
+            evs.forEach(function(ev) {
+                $evSelect.append($('<option>', {
+                    value: ev.event_name,
+                    text: ev.event_label + ' (' + ev.event_name + ')'
+                }));
+            });
+            $('#adminOfferEventGroup').show();
+        } else {
+            $('#adminOfferEventGroup').hide();
+        }
+    });
+
     // Reset Global Postback modal for new entry
     $('#btnOpenAddGlobal').on('click', function() {
         $('#globalPbForm')[0].reset();
@@ -788,6 +827,7 @@ $(document).ready(function() {
     $('[data-target="#adminAddOfferPbModal"]').on('click', function() {
         $('#adminOfferAffSelect').val('').trigger('change');
         $('#adminOfferSelect').val('').trigger('change');
+        $('#adminOfferEventGroup').hide();
     });
 
     // Populate Global Postback modal for editing

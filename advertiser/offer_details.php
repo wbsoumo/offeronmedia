@@ -53,6 +53,7 @@ $clicks = (int)$offer['total_clicks'];
 $conversions = (int)$offer['approved_conversions'];
 $cr = $clicks > 0 ? round(($conversions / $clicks) * 100, 2) : 0.00;
 $margin = $offer['total_revenue'] - $offer['total_payout'];
+$offerEvents = !empty($offer['is_event_based']) ? get_offer_events($pdo, $offerId, false) : [];
 
 /* ===============================
    FETCH RECENT CONVERSIONS FOR THIS OFFER
@@ -61,6 +62,7 @@ $convStmt = $pdo->prepare("
     SELECT 
         cv.conversion_id,
         cv.transaction_id,
+        cv.event_name,
         cv.revenue,
         cv.payout,
         cv.status,
@@ -380,9 +382,14 @@ $recentConversions = $convStmt->fetchAll(PDO::FETCH_ASSOC);
                             <div class="detail-row">
                                 <div class="detail-label">Payout & Revenue</div>
                                 <div class="detail-value">
-                                    <span class="text-success font-weight-bold">$<?php echo number_format($offer['payout'], 2); ?> Payout</span> 
-                                    <span class="text-muted">/</span> 
-                                    <span class="text-primary font-weight-bold">$<?php echo number_format($offer['revenue'], 2); ?> Revenue</span>
+                                    <?php if (!empty($offer['is_event_based'])): ?>
+                                        <span class="badge badge-primary mr-1">Event-Based (<?php echo count($offerEvents); ?> Goals)</span>
+                                        <span class="text-success font-weight-bold"><?php echo htmlspecialchars(format_offer_payout_summary($offer, $offerEvents)); ?></span>
+                                    <?php else: ?>
+                                        <span class="text-success font-weight-bold">$<?php echo number_format($offer['payout'], 2); ?> Payout</span> 
+                                        <span class="text-muted">/</span> 
+                                        <span class="text-primary font-weight-bold">$<?php echo number_format($offer['revenue'], 2); ?> Revenue</span>
+                                    <?php endif; ?>
                                 </div>
                             </div>
                             <div class="detail-row">
@@ -403,11 +410,29 @@ $recentConversions = $convStmt->fetchAll(PDO::FETCH_ASSOC);
                     <div class="col-md-5">
                         <div class="card card-custom p-4">
                             <h4 class="font-weight-bold text-primary mb-3"><i class="fas fa-code mr-2"></i>Postback Integration URL</h4>
-                            <p class="text-muted small mb-2">Send conversions back to our network using your offer token:</p>
-                            <code class="d-block p-3 bg-dark text-white rounded mb-3 text-break" style="font-size: 13px;">https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo htmlspecialchars($offer['postback_token']); ?>&payout=<?php echo number_format($offer['payout'], 2); ?>&status=approved</code>
-                            <button class="btn btn-outline-primary btn-block font-weight-bold" onclick="navigator.clipboard.writeText('https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo htmlspecialchars($offer['postback_token']); ?>&payout=<?php echo number_format($offer['payout'], 2); ?>&status=approved'); alert('Postback URL copied!');">
-                                <i class="fas fa-copy mr-1"></i> Copy Postback URL
-                            </button>
+                            <?php if (!empty($offer['is_event_based']) && !empty($offerEvents)): ?>
+                                <p class="text-muted small mb-2">This campaign uses <strong>Event-Wise Tracking</strong>. Fire the matching URL below whenever a user hits that milestone:</p>
+                                <?php foreach ($offerEvents as $ev):
+                                    $evUrl = "https://offeronmedia.com/postback.php?click_id={click_id}&token=" . urlencode($offer['postback_token']) . "&event=" . urlencode($ev['event_name']) . "&status=approved";
+                                ?>
+                                <div class="mb-3 p-2 bg-light rounded border">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <strong class="text-dark small"><?php echo htmlspecialchars($ev['event_label']); ?> (<code><?php echo htmlspecialchars($ev['event_name']); ?></code>)</strong>
+                                        <span class="badge badge-<?php echo ($ev['status'] === 'active') ? 'success' : 'secondary'; ?>"><?php echo format_currency($ev['revenue'], $offer['currency'] ?? 'USD'); ?> rev / <?php echo format_currency($ev['payout'], $offer['currency'] ?? 'USD'); ?> pay</span>
+                                    </div>
+                                    <code class="d-block p-2 bg-dark text-white rounded small text-break"><?php echo htmlspecialchars($evUrl); ?></code>
+                                    <button type="button" class="btn btn-xs btn-outline-primary font-weight-bold mt-2" onclick="navigator.clipboard.writeText(<?php echo json_encode($evUrl); ?>); alert('Event postback URL copied!');">
+                                        <i class="fas fa-copy mr-1"></i> Copy <?php echo htmlspecialchars($ev['event_name']); ?> URL
+                                    </button>
+                                </div>
+                                <?php endforeach; ?>
+                            <?php else: ?>
+                                <p class="text-muted small mb-2">Send conversions back to our network using your offer token:</p>
+                                <code class="d-block p-3 bg-dark text-white rounded mb-3 text-break" style="font-size: 13px;">https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo htmlspecialchars($offer['postback_token']); ?>&payout=<?php echo number_format($offer['payout'], 2); ?>&status=approved</code>
+                                <button class="btn btn-outline-primary btn-block font-weight-bold" onclick="navigator.clipboard.writeText('https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo htmlspecialchars($offer['postback_token']); ?>&payout=<?php echo number_format($offer['payout'], 2); ?>&status=approved'); alert('Postback URL copied!');">
+                                    <i class="fas fa-copy mr-1"></i> Copy Postback URL
+                                </button>
+                            <?php endif; ?>
                         </div>
                     </div>
                 </div>
@@ -421,6 +446,7 @@ $recentConversions = $convStmt->fetchAll(PDO::FETCH_ASSOC);
                             <thead class="thead-light">
                                 <tr>
                                     <th>Conversion ID</th>
+                                    <th>Event</th>
                                     <th>Affiliate</th>
                                     <th>Revenue</th>
                                     <th>Payout</th>
@@ -430,11 +456,18 @@ $recentConversions = $convStmt->fetchAll(PDO::FETCH_ASSOC);
                             </thead>
                             <tbody>
                                 <?php if (empty($recentConversions)): ?>
-                                <tr><td colspan="6" class="text-center py-4 text-muted">No conversions logged for this campaign yet.</td></tr>
+                                <tr><td colspan="7" class="text-center py-4 text-muted">No conversions logged for this campaign yet.</td></tr>
                                 <?php else: ?>
                                 <?php foreach ($recentConversions as $rc): ?>
                                 <tr>
                                     <td><strong>#<?php echo $rc['conversion_id']; ?></strong></td>
+                                    <td>
+                                        <?php if (!empty($rc['event_name'])): ?>
+                                            <span class="badge badge-info"><?php echo htmlspecialchars($rc['event_name']); ?></span>
+                                        <?php else: ?>
+                                            <span class="text-muted small">Default</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td><?php echo htmlspecialchars($rc['affiliate_name'] ?: 'Direct'); ?></td>
                                     <td><strong class="text-primary">$<?php echo number_format($rc['revenue'], 2); ?></strong></td>
                                     <td><strong class="text-success">$<?php echo number_format($rc['payout'], 2); ?></strong></td>

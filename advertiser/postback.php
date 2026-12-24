@@ -20,10 +20,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['fire_live_test'])) {
     $testClickId = trim($_POST['test_click_id'] ?? ('test_' . uniqid()));
     $testPayout = (float)($_POST['test_payout'] ?? 10.00);
     $testStatus = $_POST['test_status'] ?? 'approved';
+    $testEvent = normalize_event_slug($_POST['test_event'] ?? '');
     $testTxnId = 'TXN_' . strtoupper(substr(md5(microtime()), 0, 8));
 
     // Get offer details & token
-    $stmt = $pdo->prepare("SELECT offer_id, offer_name, postback_token, revenue FROM offers WHERE offer_id = :oid AND advertiser_id = :aid");
+    $stmt = $pdo->prepare("SELECT offer_id, offer_name, postback_token, revenue, is_event_based FROM offers WHERE offer_id = :oid AND advertiser_id = :aid");
     $stmt->execute(['oid' => $offerId, 'aid' => $advertiserId]);
     $offerData = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -31,7 +32,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['fire_live_test'])) {
         $token = $offerData['postback_token'];
         $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https" : "http";
         $host = $_SERVER['HTTP_HOST'] ?? 'offeronmedia.com';
-        $postbackUrl = "{$protocol}://{$host}/postback.php?click_id=" . urlencode($testClickId) . "&payout=" . urlencode($testPayout) . "&token=" . urlencode($token) . "&status=" . urlencode($testStatus) . "&transaction_id=" . urlencode($testTxnId);
+        $pbParams = [
+            'click_id'       => $testClickId,
+            'token'          => $token,
+            'status'         => $testStatus,
+            'transaction_id' => $testTxnId,
+        ];
+        if ($testPayout > 0) {
+            $pbParams['amount'] = $testPayout;
+            $pbParams['payout'] = $testPayout;
+        }
+        if ($testEvent !== '') {
+            $pbParams['event'] = $testEvent;
+        }
+        $postbackUrl = "{$protocol}://{$host}/postback.php?" . http_build_query($pbParams);
 
         // Execute cURL request to simulate incoming postback
         $ch = curl_init();
@@ -67,13 +81,15 @@ $stmt = $pdo->prepare("
         conversion_tracking,
         payout,
         revenue,
-        currency
+        currency,
+        is_event_based
     FROM offers 
     WHERE advertiser_id = :aid
     ORDER BY created_at DESC
 ");
 $stmt->execute(['aid' => $advertiserId]);
 $offers = $stmt->fetchAll(PDO::FETCH_ASSOC);
+$advOfferEventsMap = get_events_for_offers($pdo, array_column($offers, 'offer_id'), true);
 
 /* ===============================
    POSTBACK STATISTICS
@@ -100,6 +116,7 @@ $logsStmt = $pdo->prepare("
     SELECT 
         cv.conversion_id,
         cv.transaction_id,
+        cv.event_name,
         cv.revenue,
         cv.payout,
         cv.status,
@@ -431,13 +448,14 @@ $postbackLogs = $logsStmt->fetchAll(PDO::FETCH_ASSOC);
 
                     <div class="bg-light p-3 rounded border mb-3">
                         <strong class="d-block text-dark mb-1"><i class="fas fa-globe mr-1"></i>Global S2S Server-to-Server Postback URL Structure:</strong>
-                        <code class="d-block p-2 bg-dark text-white rounded">https://offeronmedia.com/postback.php?click_id=<span class="text-warning">{click_id}</span>&token=<span class="text-info">{YOUR_POSTBACK_TOKEN}</span>&payout=<span class="text-success">{payout}</span>&status=<span class="text-danger">approved</span></code>
+                        <code class="d-block p-2 bg-dark text-white rounded">https://offeronmedia.com/postback.php?click_id=<span class="text-warning">{click_id}</span>&amp;token=<span class="text-info">{YOUR_POSTBACK_TOKEN}</span>&amp;event=<span class="text-primary">{event}</span>&amp;amount=<span class="text-success">{revenue}</span>&amp;status=<span class="text-danger">approved</span></code>
                     </div>
 
                     <div>
                         <span class="font-weight-bold text-dark mr-2">Supported Dynamic Macros:</span>
                         <span class="token-chip" onclick="copyText('{click_id}')">{click_id}</span>
                         <span class="token-chip" onclick="copyText('{token}')">{token}</span>
+                        <span class="token-chip" onclick="copyText('{event}')">{event}</span>
                         <span class="token-chip" onclick="copyText('{payout}')">{payout}</span>
                         <span class="token-chip" onclick="copyText('{revenue}')">{revenue}</span>
                         <span class="token-chip" onclick="copyText('{status}')">{status}</span>
@@ -558,10 +576,16 @@ def fire_postback(click_id, payout, token):
                                 </tr>
                             </thead>
                             <tbody>
-                                <?php foreach ($offers as $offer): ?>
+                                <?php foreach ($offers as $offer):
+                                    $oEvs = $advOfferEventsMap[(int)$offer['offer_id']] ?? [];
+                                    $isEv = !empty($offer['is_event_based']);
+                                ?>
                                 <tr>
                                     <td>
                                         <strong class="d-block text-dark">#<?php echo $offer['offer_id']; ?> - <?php echo htmlspecialchars($offer['offer_name']); ?></strong>
+                                        <?php if ($isEv): ?>
+                                            <span class="badge badge-primary mr-1">Event-Based (<?php echo count($oEvs); ?>)</span>
+                                        <?php endif; ?>
                                         <small class="text-muted">Created: <?php echo date('M d, Y', strtotime($offer['created_at'])); ?></small>
                                     </td>
                                     <td>
@@ -570,16 +594,20 @@ def fire_postback(click_id, payout, token):
                                         </span>
                                     </td>
                                     <td>
-                                        <strong class="text-success">$<?php echo number_format($offer['payout'], 2); ?></strong>
+                                        <?php if ($isEv): ?>
+                                            <strong class="text-success"><?php echo htmlspecialchars(format_offer_payout_summary($offer, $oEvs)); ?></strong>
+                                        <?php else: ?>
+                                            <strong class="text-success">$<?php echo number_format($offer['payout'], 2); ?></strong>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <code class="p-2 bg-light rounded text-primary font-weight-bold"><?php echo htmlspecialchars($offer['postback_token']); ?></code>
                                     </td>
                                     <td>
-                                        <button class="btn btn-sm btn-outline-primary font-weight-bold mr-1" onclick="copyText('https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo $offer['postback_token']; ?>')">
+                                        <button class="btn btn-sm btn-outline-primary font-weight-bold mr-1" onclick="copyText('https://offeronmedia.com/postback.php?click_id={click_id}&token=<?php echo $offer['postback_token']; ?><?php echo $isEv ? '&event=' . urlencode($oEvs[0]['event_name'] ?? 'EVENT') : ''; ?>')">
                                             <i class="fas fa-copy mr-1"></i>Copy URL
                                         </button>
-                                        <button class="btn btn-sm btn-success font-weight-bold" onclick="openTestModal('<?php echo $offer['offer_id']; ?>', '<?php echo number_format($offer['payout'], 2); ?>')">
+                                        <button class="btn btn-sm btn-success font-weight-bold" onclick="openTestModal('<?php echo $offer['offer_id']; ?>', '<?php echo number_format($offer['payout'], 2, '.', ''); ?>')">
                                             <i class="fas fa-vial mr-1"></i>Test
                                         </button>
                                     </td>
@@ -612,7 +640,12 @@ def fire_postback(click_id, payout, token):
                                 <?php foreach ($postbackLogs as $log): ?>
                                 <tr>
                                     <td><strong>#<?php echo $log['conversion_id']; ?></strong></td>
-                                    <td><?php echo htmlspecialchars($log['offer_name']); ?></td>
+                                    <td>
+                                        <?php echo htmlspecialchars($log['offer_name']); ?>
+                                        <?php if (!empty($log['event_name'])): ?>
+                                            <span class="badge badge-info ml-1"><?php echo htmlspecialchars($log['event_name']); ?></span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td>
                                         <?php if ($log['affiliate_name']): ?>
                                             <span class="text-dark font-weight-bold"><?php echo htmlspecialchars($log['affiliate_name']); ?></span>
@@ -670,11 +703,19 @@ def fire_postback(click_id, payout, token):
                             <input type="text" name="test_click_id" class="form-control" value="TEST_CLICK_<?php echo rand(10000,99999); ?>">
                         </div>
 
+                        <div class="form-group mb-3" id="modal_event_group" style="display: none;">
+                            <label class="font-weight-bold">Goal / Event Token <span class="text-danger">*</span></label>
+                            <select name="test_event" id="modal_test_event" class="form-control">
+                                <option value="">Default Event</option>
+                            </select>
+                            <small class="text-muted">Event-based campaigns convert on a specific event token.</small>
+                        </div>
+
                         <div class="row">
                             <div class="col-md-6">
                                 <div class="form-group mb-3">
-                                    <label class="font-weight-bold">Test Payout ($)</label>
-                                    <input type="number" step="0.01" name="test_payout" id="modal_test_payout" class="form-control" value="10.00" required>
+                                    <label class="font-weight-bold">Override Amount ($)</label>
+                                    <input type="number" step="0.01" min="0" name="test_payout" id="modal_test_payout" class="form-control" value="0" placeholder="Leave 0 for event/offer default">
                                 </div>
                             </div>
                             <div class="col-md-6">
@@ -735,9 +776,39 @@ function copyCode(elementId) {
     copyText(code);
 }
 
+var advOfferEventsMap = <?php echo json_encode($advOfferEventsMap); ?>;
+
+function renderModalEventsForOffer(offerId) {
+    var evs = (offerId && advOfferEventsMap[offerId]) ? advOfferEventsMap[offerId] : [];
+    var $sel = $('#modal_test_event');
+    $sel.empty();
+    if (evs.length > 0) {
+        evs.forEach(function(ev) {
+            $sel.append($('<option>', {
+                value: ev.event_name,
+                text: ev.event_label + ' (' + ev.event_name + ' - $' + parseFloat(ev.revenue || 0).toFixed(2) + ')'
+            }));
+        });
+        $('#modal_event_group').show();
+    } else {
+        $sel.append('<option value="">Default</option>');
+        $('#modal_event_group').hide();
+    }
+}
+
+$('#modal_offer_id').on('change', function() {
+    renderModalEventsForOffer($(this).val());
+});
+
 function openTestModal(offerId, payout) {
     $('#modal_offer_id').val(offerId);
-    if(payout) $('#modal_test_payout').val(payout);
+    renderModalEventsForOffer(offerId);
+    var evs = (offerId && advOfferEventsMap[offerId]) ? advOfferEventsMap[offerId] : [];
+    if (evs.length > 0) {
+        $('#modal_test_payout').val('0');
+    } else if (payout) {
+        $('#modal_test_payout').val(payout);
+    }
     $('#liveTestModal').modal('show');
 }
 </script>

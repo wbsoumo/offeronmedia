@@ -123,6 +123,8 @@ if (!$offer) {
     exit;
 }
 
+$offerEvents = !empty($offer['is_event_based']) ? get_offer_events($pdo, $offerId, false) : [];
+
 // Parse comma-separated fields into arrays
 $allowedTraffic = !empty($offer['allowed_traffic']) ? explode(',', $offer['allowed_traffic']) : [];
 $browserTargeting = !empty($offer['browser_targeting']) ? explode(',', $offer['browser_targeting']) : [];
@@ -134,6 +136,7 @@ $recentConversions = $pdo->prepare("
     SELECT 
         cv.conversion_id,
         cv.transaction_id,
+        cv.event_name,
         cv.revenue,
         cv.payout,
         cv.status,
@@ -956,8 +959,18 @@ $notes = [
                                     <div class="col-md-6">
                                         <div class="info-section">
                                             <div class="info-section-title">
-                                                <i class="fas fa-dollar-sign"></i> Pricing
+                                                <i class="fas fa-dollar-sign"></i> Pricing <?php if (!empty($offer['is_event_based'])): ?><span class="badge badge-primary ml-1">Event-Based</span><?php endif; ?>
                                             </div>
+                                            <?php if (!empty($offer['is_event_based'])): ?>
+                                            <div class="info-row">
+                                                <div class="info-label">Conversion Mode:</div>
+                                                <div class="info-value"><span class="badge badge-primary">Event-Wise Multi-Goal (<?php echo count($offerEvents); ?>)</span></div>
+                                            </div>
+                                            <div class="info-row">
+                                                <div class="info-label">Payout Range:</div>
+                                                <div class="info-value text-warning font-weight-bold"><?php echo htmlspecialchars(format_offer_payout_summary($offer, $offerEvents)); ?></div>
+                                            </div>
+                                            <?php else: ?>
                                             <div class="info-row">
                                                 <div class="info-label">Revenue:</div>
                                                 <div class="info-value text-success"><?php echo format_currency($offer['revenue'], $offer['currency'] ?? 'USD'); ?></div>
@@ -973,6 +986,7 @@ $notes = [
                                                     (<?php echo $offer['revenue'] > 0 ? number_format((($offer['revenue'] - $offer['payout']) / $offer['revenue']) * 100, 1) : 0; ?>%)
                                                 </div>
                                             </div>
+                                            <?php endif; ?>
                                             <div class="info-row">
                                                 <div class="info-label">Currency:</div>
                                                 <div class="info-value"><?php echo $offer['currency']; ?></div>
@@ -1034,6 +1048,49 @@ $notes = [
                                         </div>
                                     </div>
                                 </div>
+
+                                <?php if (!empty($offer['is_event_based']) && !empty($offerEvents)): ?>
+                                <div class="row mt-3">
+                                    <div class="col-12">
+                                        <div class="info-section">
+                                            <div class="info-section-title">
+                                                <i class="fas fa-bullseye"></i> Campaign Goals &amp; Event-Wise S2S Postback URLs
+                                            </div>
+                                            <div class="table-responsive">
+                                                <table class="table table-sm table-bordered mb-0 bg-white">
+                                                    <thead class="thead-light">
+                                                        <tr>
+                                                            <th>Goal Name</th>
+                                                            <th>Event Token</th>
+                                                            <th>Revenue</th>
+                                                            <th>Default Payout</th>
+                                                            <th>Status</th>
+                                                            <th>Advertiser S2S Postback URL</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <?php foreach ($offerEvents as $ev):
+                                                            $evPbUrl = "https://offeronmedia.com/postback.php?click_id={click_id}&token=" . urlencode($offer['postback_token'] ?? '') . "&event=" . urlencode($ev['event_name']);
+                                                        ?>
+                                                        <tr>
+                                                            <td class="font-weight-bold">
+                                                                <?php echo htmlspecialchars($ev['event_label']); ?>
+                                                                <?php if (!empty($ev['is_default'])): ?><span class="badge badge-light border ml-1">Default</span><?php endif; ?>
+                                                            </td>
+                                                            <td><code><?php echo htmlspecialchars($ev['event_name']); ?></code></td>
+                                                            <td class="text-success font-weight-bold"><?php echo format_currency($ev['revenue'], $offer['currency'] ?? 'USD'); ?></td>
+                                                            <td class="text-warning font-weight-bold"><?php echo format_currency($ev['payout'], $offer['currency'] ?? 'USD'); ?></td>
+                                                            <td><span class="badge badge-<?php echo ($ev['status'] === 'active') ? 'success' : 'secondary'; ?>"><?php echo ucfirst($ev['status']); ?></span></td>
+                                                            <td><code class="small text-break"><?php echo htmlspecialchars($evPbUrl); ?></code></td>
+                                                        </tr>
+                                                        <?php endforeach; ?>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <?php endif; ?>
                             </div>
                         </div>
 
@@ -1346,7 +1403,12 @@ $notes = [
                                         <tbody>
                                             <?php foreach ($conversions as $conv): ?>
                                             <tr>
-                                                <td><?php echo htmlspecialchars($conv['transaction_id'] ?? 'N/A'); ?></td>
+                                                <td>
+                                                    <?php echo htmlspecialchars($conv['transaction_id'] ?? 'N/A'); ?>
+                                                    <?php if (!empty($conv['event_name'])): ?>
+                                                        <span class="badge badge-info ml-1"><?php echo htmlspecialchars($conv['event_name']); ?></span>
+                                                    <?php endif; ?>
+                                                </td>
                                                 <td>
                                                     <a href="affiliate_details.php?id=<?php echo $conv['affiliate_id']; ?>">
                                                         <?php echo htmlspecialchars($conv['affiliate_name'] ?? 'Unknown'); ?>

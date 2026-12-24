@@ -163,6 +163,7 @@ if (php_sapi_name() !== 'cli') {
 ================================================= */
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../services/EventService.php';
 
 /* =================================================
    AUTH FUNCTIONS

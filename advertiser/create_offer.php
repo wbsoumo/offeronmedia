@@ -54,22 +54,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $visibility         = normalize_offer_visibility($_POST['visibility'] ?? 'public');
     $allowedCountries   = trim($_POST['allowed_countries'] ?? 'ALL');
     $blockedCountries   = trim($_POST['blocked_countries'] ?? '');
+    $isEventBased       = !empty($_POST['is_event_based']) ? 1 : 0;
+    $postedEvents       = $isEventBased ? parse_posted_offer_events($_POST) : [];
+
+    if ($isEventBased && !empty($postedEvents)) {
+        $defEv = $postedEvents[0];
+        foreach ($postedEvents as $pev) {
+            if (!empty($pev['is_default'])) {
+                $defEv = $pev;
+                break;
+            }
+        }
+        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
+        if ($payout <= 0) $payout = (float)$defEv['payout'];
+    }
     
     // Generate unique postback token
     $postbackToken = bin2hex(random_bytes(16));
 
     /* BASIC VALIDATION */
+    $eventValidationErr = $isEventBased ? validate_offer_events($postedEvents, $payoutType) : null;
     if ($title === '' || $campaignUrl === '') {
         $error = 'Campaign Title and Target URL are required.';
     } elseif (!filter_var($campaignUrl, FILTER_VALIDATE_URL)) {
         $error = 'Invalid Target URL format. Must start with http:// or https://';
     } elseif ($previewUrl && !filter_var($previewUrl, FILTER_VALIDATE_URL)) {
         $error = 'Invalid Preview URL format.';
-    } elseif ($revenue <= 0 || $payout <= 0) {
+    } elseif ($eventValidationErr !== null) {
+        $error = $eventValidationErr;
+    } elseif (!$isEventBased && ($revenue <= 0 || $payout <= 0)) {
         $error = 'Revenue and payout amounts must be greater than zero.';
-    } elseif ($payoutType !== 'revshare' && $payout > $revenue) {
+    } elseif (!$isEventBased && $payoutType !== 'revshare' && $payout > $revenue) {
         $error = 'Affiliate payout (' . ($currency === 'INR' ? '₹' : '$') . number_format($payout, 2) . ') cannot exceed total revenue (' . ($currency === 'INR' ? '₹' : '$') . number_format($revenue, 2) . ').';
-    } elseif ($payoutType === 'revshare' && $payout > 100) {
+    } elseif (!$isEventBased && $payoutType === 'revshare' && $payout > 100) {
         $error = 'Revenue share percentage cannot exceed 100%.';
     } else {
 
@@ -109,7 +126,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'visibility'          => $visibility,
                 'allowed_countries'   => $allowedCountries,
                 'blocked_countries'   => $blockedCountries,
-                'postback_token'      => $postbackToken
+                'postback_token'      => $postbackToken,
+                'is_event_based'      => $isEventBased
             ];
 
             if (!empty($existingCols)) {
@@ -136,7 +154,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute($insertData);
 
             $offerId = $pdo->lastInsertId();
-            $success = "Campaign #{$offerId} submitted successfully! Our compliance team will review and approve it shortly.";
+            save_offer_events($pdo, $offerId, $isEventBased, $postedEvents);
+            $createdEventsList = $isEventBased ? get_offer_events($pdo, $offerId, false) : [];
+            $success = "Campaign #{$offerId} submitted successfully" . ($isEventBased ? " (Event-Based: " . count($createdEventsList) . " goal(s))" : "") . "! Our compliance team will review and approve it shortly.";
             $newPostbackToken = $postbackToken;
         } catch (Exception $e) {
             $error = "Failed to create campaign: " . $e->getMessage();
@@ -465,7 +485,16 @@ $formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
                     <?php if (isset($newPostbackToken)): ?>
                     <div class="bg-white p-3 rounded text-dark mt-2 border">
                         <strong class="d-block text-primary mb-1"><i class="fas fa-link mr-1"></i>S2S Postback Integration URL:</strong>
-                        <code class="d-block p-2 bg-light rounded text-break">https://offeronmedia.com/postback?token=<?php echo $newPostbackToken; ?>&click_id={click_id}&payout={payout}</code>
+                        <?php if (!empty($createdEventsList)): ?>
+                            <?php foreach ($createdEventsList as $cev): ?>
+                                <div class="mb-1">
+                                    <span class="badge badge-info mr-1"><?php echo htmlspecialchars($cev['event_label']); ?> (<?php echo htmlspecialchars($cev['event_name']); ?>)</span>
+                                    <code class="d-block p-2 bg-light rounded text-break">https://offeronmedia.com/postback.php?token=<?php echo $newPostbackToken; ?>&click_id={click_id}&event=<?php echo urlencode($cev['event_name']); ?></code>
+                                </div>
+                            <?php endforeach; ?>
+                        <?php else: ?>
+                            <code class="d-block p-2 bg-light rounded text-break">https://offeronmedia.com/postback.php?token=<?php echo $newPostbackToken; ?>&click_id={click_id}&payout={payout}</code>
+                        <?php endif; ?>
                     </div>
                     <?php endif; ?>
                 </div>
@@ -711,13 +740,22 @@ $formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
                             <h4 class="font-weight-bold text-primary mb-3"><i class="fas fa-dollar-sign mr-2"></i>Step 4: Payout & Revenue Calculation</h4>
                             <p class="text-muted mb-4">Define your budget per lead/sale and calculate your net profit margin.</p>
 
-                            <div class="row">
+                            <?php
+                                $evBuilderIsEventBased  = !empty($formPost['is_event_based']) ? 1 : 0;
+                                $evBuilderEvents        = $evBuilderIsEventBased ? parse_posted_offer_events($formPost) : [];
+                                $evCurr                 = $formPost['currency'] ?? 'USD';
+                                $evBuilderCurrencySym   = $evCurr === 'INR' ? '₹' : ($evCurr === 'EUR' ? '€' : '$');
+                                $evBuilderPostbackToken = '';
+                                include __DIR__ . '/../app/partials/offer_events_builder.php';
+                            ?>
+
+                            <div class="row" id="standardPricingFields">
                                 <div class="col-md-6">
                                     <div class="form-group mb-4">
                                         <label class="form-label-enhanced">Revenue Per Conversion (Advertiser Receives) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                            <input type="number" step="0.01" name="revenue" id="input_revenue" class="form-control" placeholder="50.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['revenue'] ?? ''); ?>">
+                                            <input type="number" step="0.01" name="revenue" id="input_revenue" class="form-control" placeholder="50.00" oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['revenue'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -726,7 +764,7 @@ $formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
                                         <label class="form-label-enhanced">Payout Per Conversion (Affiliate Earns) <span class="text-danger">*</span></label>
                                         <div class="input-group input-group-lg">
                                             <div class="input-group-prepend"><span class="input-group-text">$</span></div>
-                                            <input type="number" step="0.01" name="payout" id="input_payout" class="form-control" placeholder="35.00" required oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['payout'] ?? ''); ?>">
+                                            <input type="number" step="0.01" name="payout" id="input_payout" class="form-control" placeholder="35.00" oninput="calcMargin()" value="<?php echo htmlspecialchars($formPost['payout'] ?? ''); ?>">
                                         </div>
                                     </div>
                                 </div>
@@ -867,26 +905,36 @@ $('#advancedCampaignForm').on('submit', function(e) {
         showStepPane(2);
         return false;
     }
-    const rev = parseFloat($('#input_revenue').val());
-    const pay = parseFloat($('#input_payout').val());
     const pType = $('#input_payout_type').val() || 'cpa';
-    if (isNaN(rev) || rev <= 0 || isNaN(pay) || pay <= 0) {
-        e.preventDefault();
-        showStepPane(4);
-        Swal.fire('Pricing Required', 'Revenue and Payout amounts must both be greater than zero.', 'warning');
-        return false;
-    }
-    if (pType !== 'revshare' && pay > rev) {
-        e.preventDefault();
-        showStepPane(4);
-        Swal.fire('Invalid Payout', 'Affiliate payout cannot exceed advertiser revenue.', 'warning');
-        return false;
-    }
-    if (pType === 'revshare' && pay > 100) {
-        e.preventDefault();
-        showStepPane(4);
-        Swal.fire('Invalid RevShare', 'Revenue share percentage cannot exceed 100%.', 'warning');
-        return false;
+    if (typeof isOfferEventBasedMode === 'function' && isOfferEventBasedMode()) {
+        const evErr = validateOfferEventsClient(pType);
+        if (evErr) {
+            e.preventDefault();
+            showStepPane(4);
+            Swal.fire('Event Goals Required', evErr, 'warning');
+            return false;
+        }
+    } else {
+        const rev = parseFloat($('#input_revenue').val());
+        const pay = parseFloat($('#input_payout').val());
+        if (isNaN(rev) || rev <= 0 || isNaN(pay) || pay <= 0) {
+            e.preventDefault();
+            showStepPane(4);
+            Swal.fire('Pricing Required', 'Revenue and Payout amounts must both be greater than zero.', 'warning');
+            return false;
+        }
+        if (pType !== 'revshare' && pay > rev) {
+            e.preventDefault();
+            showStepPane(4);
+            Swal.fire('Invalid Payout', 'Affiliate payout cannot exceed advertiser revenue.', 'warning');
+            return false;
+        }
+        if (pType === 'revshare' && pay > 100) {
+            e.preventDefault();
+            showStepPane(4);
+            Swal.fire('Invalid RevShare', 'Revenue share percentage cannot exceed 100%.', 'warning');
+            return false;
+        }
     }
     return true;
 });

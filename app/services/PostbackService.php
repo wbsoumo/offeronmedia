@@ -1,52 +1,42 @@
+<?php
+if (!defined('APP_INIT')) {
+    die('Direct access not allowed');
+}
+
+require_once __DIR__ . '/EventService.php';
+
 function fireAffiliatePostback(PDO $pdo, array $conversion)
 {
     /*
     $conversion must include:
     affiliate_id, offer_id, click_id,
-    conversion_id, payout, status
+    conversion_id, payout, status (optional: event_name, revenue)
     */
-
-    /* 1️⃣ OFFER LEVEL FIRST */
-    $stmt = $pdo->prepare("
-        SELECT postback_url
-        FROM affiliate_offer_postbacks
-        WHERE affiliate_id = :aid
-          AND offer_id = :oid
-          AND status = 'active'
-        LIMIT 1
-    ");
-    $stmt->execute([
-        'aid' => $conversion['affiliate_id'],
-        'oid' => $conversion['offer_id']
-    ]);
-    $postback = $stmt->fetchColumn();
-
-    /* 2️⃣ FALLBACK TO GLOBAL */
-    if (!$postback) {
-        $stmt = $pdo->prepare("
-            SELECT postback_url
-            FROM affiliate_postbacks
-            WHERE affiliate_id = :aid
-              AND status = 'active'
-            LIMIT 1
-        ");
-        $stmt->execute(['aid' => $conversion['affiliate_id']]);
-        $postback = $stmt->fetchColumn();
-    }
+    $eventName = $conversion['event_name'] ?? '';
+    $pbRow = resolve_affiliate_offer_postback(
+        $pdo,
+        (int)$conversion['affiliate_id'],
+        (int)$conversion['offer_id'],
+        (string)$eventName
+    );
+    $postback = $pbRow['postback_url'] ?? '';
 
     if (!$postback) {
         return; // nothing to fire
     }
 
-    /* 3️⃣ TOKEN REPLACEMENT */
+    /* TOKEN REPLACEMENT */
     $replace = [
         '{click_id}'      => $conversion['click_id'],
         '{conversion_id}' => $conversion['conversion_id'],
         '{offer_id}'      => $conversion['offer_id'],
         '{affiliate_id}'  => $conversion['affiliate_id'],
+        '{event}'         => $eventName ?: 'default',
+        '{event_name}'    => $eventName ?: 'default',
         '{payout}'        => $conversion['payout'],
+        '{revenue}'       => $conversion['revenue'] ?? $conversion['payout'],
         '{status}'        => $conversion['status'],
-        '{currency}'      => 'USD'
+        '{currency}'      => $conversion['currency'] ?? 'USD'
     ];
 
     $finalUrl = str_replace(
@@ -55,7 +45,7 @@ function fireAffiliatePostback(PDO $pdo, array $conversion)
         $postback
     );
 
-    /* 4️⃣ FIRE (NON-BLOCKING) */
+    /* FIRE (NON-BLOCKING) */
     $ch = curl_init();
     curl_setopt_array($ch, [
         CURLOPT_URL => $finalUrl,

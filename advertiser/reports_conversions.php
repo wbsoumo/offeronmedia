@@ -64,6 +64,7 @@ $sql = "
     SELECT
         cv.conversion_id,
         cv.transaction_id,
+        cv.event_name,
         cv.revenue,
         cv.payout,
         cv.status AS conversion_status,
@@ -95,13 +96,14 @@ if ($export) {
     $output = fopen('php://output', 'w');
     fprintf($output, chr(0xEF).chr(0xBB).chr(0xBF));
     
-    fputcsv($output, ['Conversion ID', 'Transaction ID', 'Campaign Offer', 'Affiliate', 'Revenue', 'Payout', 'Status', 'Country', 'Device', 'IP Address', 'Timestamp']);
+    fputcsv($output, ['Conversion ID', 'Transaction ID', 'Campaign Offer', 'Event', 'Affiliate', 'Revenue', 'Payout', 'Status', 'Country', 'Device', 'IP Address', 'Timestamp']);
     
     foreach ($conversions as $row) {
         fputcsv($output, [
             $row['conversion_id'],
             $row['transaction_id'] ?: 'N/A',
             $row['offer_name'],
+            $row['event_name'] ?: 'Default',
             $row['affiliate_name'] ?: 'Direct',
             '$' . number_format($row['revenue'], 2),
             '$' . number_format($row['payout'], 2),
@@ -473,7 +475,12 @@ foreach ($conversions as $cv) {
                                         <strong class="d-block text-dark">#<?php echo $cv['conversion_id']; ?></strong>
                                         <small class="text-muted"><?php echo htmlspecialchars($cv['transaction_id'] ?: 'S2S'); ?></small>
                                     </td>
-                                    <td><strong class="text-dark">#<?php echo $cv['offer_id']; ?> - <?php echo htmlspecialchars($cv['offer_name']); ?></strong></td>
+                                    <td>
+                                        <strong class="text-dark">#<?php echo $cv['offer_id']; ?> - <?php echo htmlspecialchars($cv['offer_name']); ?></strong>
+                                        <?php if (!empty($cv['event_name'])): ?>
+                                            <span class="badge badge-info ml-1"><i class="fas fa-bullseye mr-1"></i><?php echo htmlspecialchars($cv['event_name']); ?></span>
+                                        <?php endif; ?>
+                                    </td>
                                     <td>
                                         <?php if ($cv['affiliate_name']): ?>
                                             <strong class="text-dark d-block"><?php echo htmlspecialchars($cv['affiliate_name']); ?></strong>

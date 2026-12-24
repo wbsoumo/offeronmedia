@@ -74,6 +74,7 @@ $sub1 = trim($input['sub1'] ?? '');
 $sub2 = trim($input['sub2'] ?? '');
 $sub3 = trim($input['sub3'] ?? '');
 $notes = trim($input['notes'] ?? 'Assigned via Quick Link Generator');
+$eventPayoutsInput = $input['event_payouts'] ?? [];
 
 if ($offerId <= 0) {
     echo json_encode(['success' => false, 'error' => 'Please select a valid Campaign / Offer.']);
@@ -87,7 +88,7 @@ if ($publisherId <= 0) {
 
 try {
     // 1. Fetch Offer Details
-    $offStmt = $pdo->prepare("SELECT offer_id, offer_name, payout, revenue, status FROM offers WHERE offer_id = ?");
+    $offStmt = $pdo->prepare("SELECT offer_id, offer_name, payout, revenue, status, is_event_based FROM offers WHERE offer_id = ?");
     $offStmt->execute([$offerId]);
     $offer = $offStmt->fetch(PDO::FETCH_ASSOC);
 
@@ -250,6 +251,11 @@ try {
         $insStmt->execute($bindParams);
     }
 
+    // 3b. Save event-wise payout overrides if offer is event-based
+    if (!empty($offer['is_event_based']) && is_array($eventPayoutsInput)) {
+        save_affiliate_event_payouts($pdo, $offerId, $publisherId, $eventPayoutsInput, (string)$currentUserName);
+    }
+
     // 4. Build Live Tracking URL
     $protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') || 
                 (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') ? 'https' : 'https';
@@ -303,9 +309,15 @@ try {
         // Non-blocking
     }
 
-    $formattedPayout = function_exists('format_currency') 
-        ? format_currency($customPayout, $currency) 
-        : (($currency === 'INR' ? '₹' : '$') . number_format($customPayout, 2) . ' ' . $currency);
+    if (!empty($offer['is_event_based'])) {
+        $evList = get_offer_events($pdo, $offerId, true);
+        $ovr = get_affiliate_event_payouts($pdo, $offerId, $publisherId);
+        $formattedPayout = 'Event-Wise (' . format_offer_payout_summary(array_merge($offer, ['currency' => $currency]), $evList, $ovr['by_event_id']) . ')';
+    } else {
+        $formattedPayout = function_exists('format_currency') 
+            ? format_currency($customPayout, $currency) 
+            : (($currency === 'INR' ? '₹' : '$') . number_format($customPayout, 2) . ' ' . $currency);
+    }
 
     // 6. Return Clean Success Response
     echo json_encode([
