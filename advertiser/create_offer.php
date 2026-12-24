@@ -65,8 +65,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
         }
-        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
-        if ($payout <= 0) $payout = (float)$defEv['payout'];
+        $revenue = (float)$defEv['revenue'];
+        $payout = (float)$defEv['payout'];
     }
     
     // Generate unique postback token
@@ -796,7 +796,7 @@ $formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
                             </div>
 
                             <!-- Real-time Margin Calculator -->
-                            <div class="margin-calculator-box mb-4">
+                            <div class="margin-calculator-box mb-4" id="standardMarginBox">
                                 <div class="row align-items-center">
                                     <div class="col-md-6">
                                         <span class="text-uppercase text-muted font-weight-bold small">Calculated Profit Margin</span>

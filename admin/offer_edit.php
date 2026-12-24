@@ -122,8 +122,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
         }
-        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
-        if ($payout <= 0) $payout = (float)$defEv['payout'];
+        $revenue = (float)$defEv['revenue'];
+        $payout = (float)$defEv['payout'];
     }
 
     $postbackToken = $offer['postback_token'] ?: bin2hex(random_bytes(16));
@@ -617,8 +617,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             include __DIR__ . '/../app/partials/offer_events_builder.php';
                         ?>
 
-                        <div class="row" id="standardPricingFields">
-                            <div class="col-md-3">
+                        <div class="row">
+                            <div class="col-md-6">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Payment Currency <span class="text-danger">*</span></label>
                                     <select name="currency" id="currency_select" class="form-control font-weight-bold" onchange="updateCurrencySymbols(); calcMargin();">
@@ -627,7 +627,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     </select>
                                 </div>
                             </div>
-                            <div class="col-md-3">
+                            <div class="col-md-6">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Payout Type</label>
                                     <select name="payout_type" id="payout_type_select" class="form-control">
@@ -640,13 +640,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     </select>
                                 </div>
                             </div>
-                            <div class="col-md-3">
+                        </div>
+
+                        <div class="row" id="standardPricingFields">
+                            <div class="col-md-6">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Advertiser Revenue (<span class="curr-sym"><?php echo ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$'; ?></span>) <span class="text-danger">*</span></label>
                                     <input type="number" step="0.01" name="revenue" id="rev_input" class="form-control form-control-lg font-weight-bold text-success" value="<?php echo (float)$offer['revenue']; ?>" oninput="calcMargin()">
                                 </div>
                             </div>
-                            <div class="col-md-3">
+                            <div class="col-md-6">
                                 <div class="form-group mb-4">
                                     <label class="font-weight-bold">Publisher Payout (<span class="curr-sym"><?php echo ($offer['currency'] ?? 'USD') === 'INR' ? '₹' : '$'; ?></span>) <span class="text-danger">*</span></label>
                                     <input type="number" step="0.01" name="payout" id="payout_input" class="form-control form-control-lg font-weight-bold text-indigo" style="color: #4f46e5;" value="<?php echo (float)$offer['payout']; ?>" oninput="calcMargin()">
@@ -654,7 +657,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             </div>
                         </div>
 
-                        <div class="row">
+                        <div class="row" id="standardMarginBox">
                             <div class="col-md-12 mb-3">
                                 <div class="p-3 bg-light rounded border d-flex justify-content-between align-items-center">
                                     <span class="font-weight-bold text-muted">Estimated Margin per Conversion:</span>

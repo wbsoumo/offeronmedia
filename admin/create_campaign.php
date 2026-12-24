@@ -81,8 +81,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
         }
-        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
-        if ($payout <= 0) $payout = (float)$defEv['payout'];
+        $revenue = (float)$defEv['revenue'];
+        $payout = (float)$defEv['payout'];
     }
 
     // Generate unique postback token
@@ -792,7 +792,7 @@ $formPost = ($error && $_SERVER['REQUEST_METHOD'] === 'POST') ? $_POST : [];
                             </div>
 
                             <!-- Real-time Margin & Profit Calculator -->
-                            <div class="p-3 bg-light rounded border mb-4">
+                            <div class="p-3 bg-light rounded border mb-4" id="standardMarginBox">
                                 <div class="row text-center">
                                     <div class="col-6">
                                         <small class="text-muted text-uppercase d-block font-weight-bold">Network Net Profit / Conversion</small>

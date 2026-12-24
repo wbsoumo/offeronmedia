@@ -76,8 +76,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $category           = trim($_POST['category']);
     $status             = $_POST['status'] ?? $offer['status']; // Keep existing if not changed
     $note               = trim($_POST['note'] ?? '');
-    $revenue            = (float)$_POST['revenue'];
-    $payout             = (float)$_POST['payout'];
+    $revenue            = (float)($_POST['revenue'] ?? 0);
+    $payout             = (float)($_POST['payout'] ?? 0);
     $payoutType         = $_POST['payout_type'] ?? 'cpa';
     $currency           = $_POST['currency'] ?? 'USD';
     $geo                = trim($_POST['geo'] ?? 'ALL');
@@ -102,8 +102,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
         }
-        if ($revenue <= 0) $revenue = (float)$defEv['revenue'];
-        if ($payout <= 0) $payout = (float)$defEv['payout'];
+        $revenue = (float)$defEv['revenue'];
+        $payout = (float)$defEv['payout'];
     }
 
     /* BASIC VALIDATION */
@@ -1172,7 +1172,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 </div>
                                 
                                 <div class="form-row">
-                                    <div class="form-group-enhanced">
+                                    <div class="form-group-enhanced" id="standardMarginBox">
                                         <label>Your Margin</label>
                                         <div class="form-control" id="marginDisplay" readonly style="background: #f8f9fc;">
                                             <span id="marginValue">$<?php echo number_format($offer['revenue'] - $offer['payout'], 2); ?></span>

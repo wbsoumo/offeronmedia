@@ -185,7 +185,26 @@ foreach ($evRows as $i => $r) {
 
         var stdWrap = document.getElementById('standardPricingFields');
         if (stdWrap) {
-            stdWrap.style.opacity = isEv ? '0.65' : '1';
+            stdWrap.style.display = isEv ? 'none' : '';
+            stdWrap.querySelectorAll('input, select').forEach(function(el) {
+                if (isEv) {
+                    if (el.hasAttribute('required')) {
+                        el.setAttribute('data-was-req', '1');
+                        el.removeAttribute('required');
+                    }
+                    el.disabled = true;
+                } else {
+                    el.disabled = false;
+                    if (el.getAttribute('data-was-req') === '1') {
+                        el.setAttribute('required', 'required');
+                    }
+                }
+            });
+        }
+
+        var marginBox = document.getElementById('standardMarginBox');
+        if (marginBox) {
+            marginBox.style.display = isEv ? 'none' : '';
         }
     };
 
@@ -262,14 +281,24 @@ foreach ($evRows as $i => $r) {
         var rows = document.querySelectorAll('#offerEventsTbody .offer-event-row');
         if (!rows.length) return 'Please add at least one Goal / Event.';
         var seen = {};
+        var validCount = 0;
         for (var i = 0; i < rows.length; i++) {
             var r = rows[i];
             var lbl = (r.querySelector('.ev-label-input').value || '').trim();
             var slugInput = r.querySelector('.ev-slug-input');
-            var slug = slugifyEvent(slugInput.value || lbl);
+            var rawSlug = (slugInput.value || '').trim();
+            var revRaw = (r.querySelector('.ev-rev-input').value || '').trim();
+            var payRaw = (r.querySelector('.ev-pay-input').value || '').trim();
+
+            // Skip completely blank trailing/unused rows (matching backend parse_posted_offer_events)
+            if (!lbl && !rawSlug && !revRaw && !payRaw) {
+                continue;
+            }
+
+            var slug = slugifyEvent(rawSlug || lbl);
             slugInput.value = slug;
-            var rev = parseFloat(r.querySelector('.ev-rev-input').value);
-            var pay = parseFloat(r.querySelector('.ev-pay-input').value);
+            var rev = parseFloat(revRaw);
+            var pay = payRaw === '' ? 0 : parseFloat(payRaw);
             if (!slug) return 'Event #' + (i + 1) + ': Goal Label or Event Token is required.';
             if (seen[slug]) return 'Duplicate Event Token "' + slug + '". Each goal must have a unique Event Token.';
             seen[slug] = true;
@@ -277,13 +306,21 @@ foreach ($evRows as $i => $r) {
             if (isNaN(pay) || pay < 0) return 'Event "' + (lbl || slug) + '": Payout must be 0 or greater.';
             if (payoutType !== 'revshare' && pay > rev) return 'Event "' + (lbl || slug) + '": Payout cannot exceed Revenue.';
             if (payoutType === 'revshare' && pay > 100) return 'Event "' + (lbl || slug) + '": RevShare percentage cannot exceed 100%.';
+            validCount++;
         }
+        if (validCount === 0) return 'Please fill in at least one Goal / Event row.';
         return null;
     };
 
     document.addEventListener('change', function(e) {
         if (e.target && e.target.name === 'is_event_based') {
             window.toggleOfferEventModeUI();
+        }
+    });
+
+    document.addEventListener('click', function(e) {
+        if (e.target && e.target.closest && e.target.closest('#lblModeStandard, #lblModeEvent')) {
+            setTimeout(window.toggleOfferEventModeUI, 0);
         }
     });
 
