@@ -67,9 +67,16 @@ function offer_migration_table_exists(PDO $pdo, $tableName)
         return (int)$stmt->fetchColumn() > 0;
     }
 
-    $stmt = $pdo->prepare("SHOW TABLES LIKE ?");
+    // Native MySQL prepared statements (EMULATE_PREPARES = false) reject SHOW TABLES LIKE ?
+    $stmt = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = ?
+          AND TABLE_TYPE = 'BASE TABLE'
+    ");
     $stmt->execute([$tableName]);
-    return (bool)$stmt->fetchColumn();
+    return (int)$stmt->fetchColumn() > 0;
 }
 
 /**
@@ -111,11 +118,15 @@ function offer_migration_child_tables(PDO $pdo)
 
     try {
         $stmt = $pdo->query("
-            SELECT DISTINCT TABLE_NAME
-            FROM INFORMATION_SCHEMA.COLUMNS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND COLUMN_NAME = 'offer_id'
-              AND TABLE_NAME != 'offers'
+            SELECT DISTINCT c.TABLE_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS c
+            INNER JOIN INFORMATION_SCHEMA.TABLES t
+                ON t.TABLE_SCHEMA = c.TABLE_SCHEMA
+               AND t.TABLE_NAME = c.TABLE_NAME
+            WHERE c.TABLE_SCHEMA = DATABASE()
+              AND c.COLUMN_NAME = 'offer_id'
+              AND c.TABLE_NAME != 'offers'
+              AND t.TABLE_TYPE = 'BASE TABLE'
         ");
         $found = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
     } catch (Throwable $e) {

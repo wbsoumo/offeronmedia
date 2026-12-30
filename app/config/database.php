@@ -492,7 +492,11 @@ function auto_ensure_all_schema_tables($pdo)
         if (file_exists($offerMigFile)) {
             require_once $offerMigFile;
             if (function_exists('ensure_offer_ids_above_10000')) {
-                ensure_offer_ids_above_10000($pdo);
+                try {
+                    ensure_offer_ids_above_10000($pdo);
+                } catch (Throwable $migEx) {
+                    error_log('Offer ID > 10000 migration error: ' . $migEx->getMessage());
+                }
             }
         }
 
