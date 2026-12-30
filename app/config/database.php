@@ -282,7 +282,7 @@ function auto_ensure_all_schema_tables($pdo)
                 SET status = 'active' 
                 WHERE status = 'paused' 
                   AND (
-                      offer_id = 3 
+                      offer_id IN (3, 10003)
                       OR offer_id IN (
                           SELECT target_id FROM (
                               SELECT target_id FROM admin_logs 
@@ -485,6 +485,15 @@ function auto_ensure_all_schema_tables($pdo)
         $amCols = $pdo->query("SHOW COLUMNS FROM `account_managers`")->fetchAll(PDO::FETCH_COLUMN);
         if (!in_array('user_id', $amCols, true)) {
             try { $pdo->exec("ALTER TABLE `account_managers` ADD COLUMN `user_id` INT DEFAULT NULL AFTER `id`"); } catch (Exception $e) {}
+        }
+
+        // 9. One-time safe migration: shift legacy offer IDs <= 10000 above 10000 and set AUTO_INCREMENT >= 10001
+        $offerMigFile = __DIR__ . '/../services/OfferIdMigrationService.php';
+        if (file_exists($offerMigFile)) {
+            require_once $offerMigFile;
+            if (function_exists('ensure_offer_ids_above_10000')) {
+                ensure_offer_ids_above_10000($pdo);
+            }
         }
 
     } catch (Exception $e) {

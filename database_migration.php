@@ -484,6 +484,16 @@ try {
         echo "✔ Initial seed records created successfully!\n";
     }
 
+    if (file_exists(__DIR__ . '/app/services/OfferIdMigrationService.php')) {
+        require_once __DIR__ . '/app/services/OfferIdMigrationService.php';
+        $migRes = ensure_offer_ids_above_10000($pdo);
+        echo "✔ Offer ID > 10000 migration status: " . ($migRes['status'] ?? 'done');
+        if (isset($migRes['offers_shifted'])) {
+            echo " (shifted {$migRes['offers_shifted']} offers by +{$migRes['offset']}, AUTO_INCREMENT=" . ($migRes['auto_increment'] ?? '10001+') . ")";
+        }
+        echo "\n";
+    }
+
     echo "=== All Migrations Completed Successfully! ===\n";
 
 } catch (Exception $e) {
