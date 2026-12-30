@@ -133,9 +133,16 @@ function offer_migration_child_tables(PDO $pdo)
         $found = [];
     }
 
-    foreach ($knownFallback as $tbl) {
-        if (!in_array($tbl, $found, true) && offer_migration_table_exists($pdo, $tbl)) {
-            $found[] = $tbl;
+    if (empty($found)) {
+        foreach ($knownFallback as $tbl) {
+            if (offer_migration_table_exists($pdo, $tbl)) {
+                try {
+                    $qTbl = offer_migration_quote_ident($tbl);
+                    if ($pdo->query("SHOW COLUMNS FROM {$qTbl} LIKE 'offer_id'")->fetch()) {
+                        $found[] = $tbl;
+                    }
+                } catch (Throwable $e) {}
+            }
         }
     }
 

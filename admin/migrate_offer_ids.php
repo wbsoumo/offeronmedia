@@ -59,7 +59,7 @@ $sampleOffers = $pdo->query("SELECT offer_id, offer_name, status, visibility FRO
     <div class="card shadow-sm">
         <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
             <h4 class="mb-0"><i class="fas fa-database mr-2"></i>Offer ID &gt; 10,000 Migration Status</h4>
-            <a href="offers.php" class="btn btn-sm btn-light font-weight-bold">Back to Campaigns</a>
+            <a href="offers.php" class="btn btn-sm btn-light text-dark font-weight-bold">Back to Campaigns</a>
         </div>
         <div class="card-body">
             <?php if ($message): ?>
