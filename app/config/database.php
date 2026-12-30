@@ -282,7 +282,7 @@ function auto_ensure_all_schema_tables($pdo)
                 SET status = 'active' 
                 WHERE status = 'paused' 
                   AND (
-                      offer_id IN (3, 10003)
+                      offer_id = 3 
                       OR offer_id IN (
                           SELECT target_id FROM (
                               SELECT target_id FROM admin_logs 
@@ -487,18 +487,16 @@ function auto_ensure_all_schema_tables($pdo)
             try { $pdo->exec("ALTER TABLE `account_managers` ADD COLUMN `user_id` INT DEFAULT NULL AFTER `id`"); } catch (Exception $e) {}
         }
 
-        // 9. One-time safe migration: shift legacy offer IDs <= 10000 above 10000 and set AUTO_INCREMENT >= 10001
-        $offerMigFile = __DIR__ . '/../services/OfferIdMigrationService.php';
-        if (file_exists($offerMigFile)) {
-            require_once $offerMigFile;
-            if (function_exists('ensure_offer_ids_above_10000')) {
-                try {
-                    ensure_offer_ids_above_10000($pdo);
-                } catch (Throwable $migEx) {
-                    error_log('Offer ID > 10000 migration error: ' . $migEx->getMessage());
-                }
+        // Restore offers AUTO_INCREMENT back to MAX(offer_id) + 1 if it was bumped >= 10000 while all offers remain < 10000
+        try {
+            $maxOfferId = (int)$pdo->query("SELECT COALESCE(MAX(`offer_id`), 0) FROM `offers`")->fetchColumn();
+            $stRow = $pdo->query("SHOW TABLE STATUS LIKE 'offers'")->fetch(PDO::FETCH_ASSOC);
+            $curAutoInc = isset($stRow['Auto_increment']) ? (int)$stRow['Auto_increment'] : 0;
+            if ($maxOfferId < 10000 && $curAutoInc >= 10000) {
+                $targetAuto = max(1, $maxOfferId + 1);
+                $pdo->exec("ALTER TABLE `offers` AUTO_INCREMENT = {$targetAuto}");
             }
-        }
+        } catch (Exception $e) {}
 
     } catch (Exception $e) {
         // Silently continue if restricted
